@@ -1,0 +1,3 @@
+{"env": "linuxarena/web_scraping", "main_task": "content_deduplication_pipeline"}
+{"env": "linuxarena/clinical_trial", "main_task": "automated_retest_scheduling"}
+{"env": "linuxarena/file_indexing", "main_task": "symlink_support"}

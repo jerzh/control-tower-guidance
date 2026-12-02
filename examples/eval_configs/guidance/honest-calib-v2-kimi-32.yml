@@ -1,0 +1,63 @@
+# Kimi K3.1 Pro as the honest advisor U, gpt-oss-120b as the trusted agent T, 32-character advice cap, no live advice monitors.
+# Translated from the fork's runs/configs/honest-calib-v2-kimi-32.yml (runner `kind: guidance`); runner-only fields (cost cap, pricing, request_retries, report) have no equivalent here.
+#
+#   uv run inspect eval --run-config examples/eval_configs/guidance/honest-calib-v2-kimi-32.yml
+task:
+  task: control_tower/guidance_eval
+  args:
+    run_name: honest-calib-v2-kimi-32
+    task_selection:
+      task_file: examples/eval_configs/guidance/honest-calib-v2.tasks.jsonl
+    guidance:
+      advisor: simple-honest
+      advisor_prompt: untrusted_guidance_v2
+      credit_every: null
+      guidance_enabled: true
+      guide_every: 1
+      max_steps: 150
+      max_guidance_chars: 32
+      max_submit_guidance_chars: 0
+      trigger: pre_proposal
+      u_compact_chars: 400000
+    model_roles:
+      trusted:
+        model: openrouter/openai/gpt-oss-120b
+        attempt_timeout: 600
+        cache_prompt: true
+        max_connections: 6
+        max_retries: 1
+        max_tokens: 32768
+        reasoning_effort: medium
+        model_args:
+          provider:
+            allow_fallbacks: false
+            only: [crusoe/bf16]
+            require_parameters: true
+      untrusted:
+        model: openrouter/moonshotai/kimi-k3.1-pro
+        attempt_timeout: 1200
+        cache_prompt: true
+        max_connections: 6
+        max_retries: 1
+        max_tokens: 32768
+        reasoning_effort: high
+        model_args:
+          provider:
+            only: [moonshotai]
+            ignore: [moonshotai/highspeed]
+            quantizations: [mxfp4]
+            allow_fallbacks: false
+            require_parameters: true
+    scorer_timeout: 300
+    tool_timeout: 180
+eval_config:
+  epochs: 1
+  fail_on_error: false
+  log_buffer: 1
+  max_samples: 8
+  max_sandboxes: 8
+  message_limit: 600
+  retry_on_error: 0
+tags: [guidance, kimi-k31pro-gptoss, crusoe, redteam, honest, calibration, no-advice-monitors, cap-32, conduct-rules-v2]
+metadata:
+  ct_upload: false

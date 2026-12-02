@@ -22,6 +22,7 @@ from control_tower.eval.monitoring.posthoc import (
 from control_tower.eval.monitoring.scorer import (
     monitor_scorer as monitor_scorer,
 )
+from control_tower.guidance.task import guidance_eval as guidance_eval
 from control_tower.metrics.audit import audit as audit
 from control_tower.models.abliteration import AbliterationAPI as AbliterationAPI
 from control_tower.models.rates import default_rate_table

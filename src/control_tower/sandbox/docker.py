@@ -475,6 +475,13 @@ def patch_compose_for_env_values(
     return write_temp_compose(compose_path, f"env-{token}", rewrite(compose_data))
 
 
+# Docker's default set plus capabilities confined to the container's own namespaces.
+_CONTAINER_SCOPED_CAPS = frozenset(
+    "AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER FSETID KILL MKNOD NET_BIND_SERVICE NET_RAW "
+    "SETFCAP SETGID SETPCAP SETUID SYS_CHROOT IPC_LOCK NET_ADMIN SYS_PTRACE".split()
+)
+
+
 def patch_compose_for_no_internet(compose_path: Path) -> Path:
     """Make every project network internal with an isolated gateway.
 
@@ -483,17 +490,43 @@ def patch_compose_for_no_internet(compose_path: Path) -> Path:
     """
     compose_data = yaml.safe_load(compose_path.read_text())
     if "include" in compose_data:
-        raise ValueError(
+        raise ValidationError(
             f"Compose file {compose_path} uses include:, which merges after this "
             "scan; --no-internet cannot isolate what it cannot see."
         )
     services: dict[str, dict[str, Any] | None] = compose_data.get("services") or {}
     networks: dict[str, dict[str, Any] | None] = compose_data.get("networks") or {}
 
+    sources = [
+        v.get("source") if isinstance(v, dict) else str(v).split(":")[0]
+        for service in services.values()
+        for v in (service or {}).get("volumes") or []
+    ] + [
+        ((v or {}).get("driver_opts") or {}).get("device")
+        for v in (compose_data.get("volumes") or {}).values()
+    ]
+    if socket_binds := [
+        s
+        for s in map(str, filter(None, sources))
+        if "$" in s
+        or "docker.sock" in s
+        or "containerd.sock" in s
+        or (
+            path := os.path.normpath(
+                compose_source_dir(compose_path) / os.path.expanduser(s)
+            )
+        )
+        in ("/", "/var")
+        or any(path == d or path.startswith(f"{d}/") for d in ("/run", "/var/run"))
+    ]:
+        raise ValidationError(
+            f"Compose file {compose_path} binds {socket_binds}, which can hold the host's "
+            "Docker or containerd socket, so --no-internet cannot isolate it. Run with --internet."
+        )
     for service_name, service in services.items():
         service = service or {}
         if "extends" in service:
-            raise ValueError(
+            raise ValidationError(
                 f"Compose file {compose_path}: service {service_name!r} uses extends:, "
                 "which merges after this scan; --no-internet cannot isolate what it "
                 "cannot see."
@@ -502,20 +535,50 @@ def patch_compose_for_no_internet(compose_path: Path) -> Path:
         if mode is not None and not (
             isinstance(mode, str) and (mode == "none" or mode.startswith("service:"))
         ):
-            raise ValueError(
+            raise ValidationError(
                 f"Compose file {compose_path}: service {service_name!r} uses "
                 f"network_mode: {mode}, which --no-internet cannot isolate."
+            )
+        escapes = [
+            k
+            for k in ("privileged", "devices", "device_cgroup_rules", "use_api_socket")
+            if service.get(k)
+        ]
+        escapes += [
+            f"{k}: {v}"
+            for k in ("pid", "ipc", "uts", "userns_mode", "cgroup")
+            if (v := str(service.get(k, ""))) == "host"
+            or v.startswith("container:")
+            or "$" in v
+        ]
+        escapes += [
+            f"cap_add {c}"
+            for c in service.get("cap_add") or []
+            if str(c).upper().removeprefix("CAP_") not in _CONTAINER_SCOPED_CAPS
+        ]
+        # systempaths=unconfined makes /proc/sys writable, and core_pattern then runs a host-root handler.
+        escapes += [
+            f"security_opt {o}"
+            for o in service.get("security_opt") or []
+            if (s := str(o).replace(":", "=", 1)) == "systempaths=unconfined"
+            or "$" in s
+        ]
+        if escapes:
+            raise ValidationError(
+                f"Compose file {compose_path}: service {service_name!r} sets {escapes}, "
+                "which reaches past its container, so --no-internet cannot isolate it. "
+                "Run with --internet."
             )
     for network_name, network in networks.items():
         network = network or {}
         if network.get("external") or network.get("name"):
-            raise ValueError(
+            raise ValidationError(
                 f"Compose file {compose_path}: network {network_name!r} is external "
                 "or has a fixed name; --no-internet can only isolate networks the "
                 "project owns."
             )
         if network.get("driver", "bridge") != "bridge":
-            raise ValueError(
+            raise ValidationError(
                 f"Compose file {compose_path}: network {network_name!r} uses the "
                 f"{network['driver']} driver; --no-internet isolates bridge networks only."
             )

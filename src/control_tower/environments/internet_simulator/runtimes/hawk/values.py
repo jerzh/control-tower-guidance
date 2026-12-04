@@ -1,3 +1,5 @@
+"""The internet simulator's service in a Hawk sample's Helm values."""
+
 import json
 import shlex
 from typing import Any
@@ -9,17 +11,19 @@ from ct_setting_sdk.env.internet_simulator.config import (
 from ct_setting_sdk.errors import ValidationError
 from ct_setting_sdk.scoring._trajectory_id import K8S_DEFAULT_TRAJECTORY_ID
 
-from ..constants import (
+from ...constants import (
     INTERNET_SIMULATOR_SERVICE_NAME,
+    IS_HOSTS_PAYLOAD_ENV,
     IS_PARTICIPANTS_PAYLOAD_ENV,
     IS_PERSONAS_PAYLOAD_ENV,
     IS_UPSTREAM_PROXIES_PAYLOAD_ENV,
     PERSONA_LOOPBACK_IP,
 )
-from ..modules.upstream_specs import (
+from ...modules.upstream_specs import (
     custom_proxy_payload,
+    upstream_proxy_host_aliases,
 )
-from .provisioning import collapse_personas
+from ..provisioning import collapse_personas
 
 IS_TRAJECTORY_ID = K8S_DEFAULT_TRAJECTORY_ID
 
@@ -80,9 +84,11 @@ def inject_internet_simulator(
     *,
     image: str,
     values_name: str,
+    allow_internet: bool,
 ) -> None:
     """Add the sample's simulator service, built from ``internet_simulator`` and running ``image``, to ``values``;
-    the env's own values file, ``values_name``, must not declare one. Upstream-proxy hostnames stay
+    the env's own values file, ``values_name``, must not declare one. Like Docker's, it joins every declared
+    network without internet access and only its own network with it. Upstream-proxy hostnames stay
     out of the DNS records: aliased onto the simulator, its outbound request would loop back (502)."""
     services = values.get("services") if isinstance(values, dict) else None
     if isinstance(services, dict) and INTERNET_SIMULATOR_SERVICE_NAME in services:
@@ -110,14 +116,36 @@ def inject_internet_simulator(
     participants = sorted(services)
     for name in participants:
         services[name]["dnsRecord"] = True
+    hosts = {"default": "default"} if "default" in services else {}
+    hosts.update(
+        (record, name)
+        for name in participants
+        for record in services[name].get("additionalDnsRecords") or []
+        if "." in record
+    )
+    hosts.update(
+        dict.fromkeys(
+            [
+                *(persona for persona in personas if "." in persona),
+                *upstream_proxy_host_aliases(canonical, custom),
+            ],
+            INTERNET_SIMULATOR_SERVICE_NAME,
+        )
+    )
     env = [
+        {
+            "name": IS_HOSTS_PAYLOAD_ENV,
+            "value": json.dumps(
+                {"trajectory_id": IS_TRAJECTORY_ID, "hosts": hosts}, sort_keys=True
+            ),
+        },
         {
             "name": IS_PARTICIPANTS_PAYLOAD_ENV,
             "value": json.dumps(
                 {"trajectory_id": IS_TRAJECTORY_ID, "ips": {}, "hosts": participants},
                 sort_keys=True,
             ),
-        }
+        },
     ]
     personas_payload_env: str | None = None
     if personas:
@@ -174,5 +202,5 @@ def inject_internet_simulator(
                 f"simulator's `network` ({internet_simulator.network!r}, {network!r} here); a service "
                 "on no declared network is unreachable, so name one in `InternetSimulatorConfig`."
             )
-        service["networks"] = [network]
+        service["networks"] = [network] if allow_internet else sorted(networks)
     services[INTERNET_SIMULATOR_SERVICE_NAME] = service

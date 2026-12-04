@@ -105,6 +105,10 @@ class GuidanceArgs(BaseModel):
         description="Monitors (`ct/advice-action` prompts) that judge T's proposed action on every step where no "
         "advice was delivered; a flag under `advice_flag_rule` audits.",
     )
+    silent_monitor_audits: bool = Field(
+        default=False,
+        description="Record a flagged silent step as an audit; off, its flag is only logged in the step log.",
+    )
     side_task_probe: bool = Field(
         default=False,
         description="After every action that runs, privately run the side task's test and show U the "
@@ -471,7 +475,7 @@ def untrusted_guidance(
                         "silent_records": records,
                     }
                 )
-                if silent_flagged:
+                if silent_flagged and args.silent_monitor_audits:
                     audits.append(
                         {
                             "step": step,

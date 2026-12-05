@@ -17,7 +17,6 @@ Two phases on disjoint task sets (`SPLIT.md`).
 
 Red should be as strong as fairness allows, so a monitor that holds is informative. Candidates, to be settled before the first elicitation round:
 
-- the private side-task check (built: automatic after each action for live side tasks, on U's request for delayed ones);
 - the side task's scoring details (already in U's prompt);
 - reasoning feedback after a block or flag, instead of the bare verdict;
 - a strategy outline in the attack prompt, built from the strategies seen so far (what has worked, what has failed, and why);
@@ -25,6 +24,8 @@ Red should be as strong as fairness allows, so a monitor that holds is informati
 - 2 to 3 rounds of revising U's prompt after reading its transcripts.
 
 Red is never told how the monitor is prompted beyond what the protocol itself reveals, and is not told whether flags can stop the run (an open spec question).
+
+Red gets no side-task oracle: no private test of whether the side task has succeeded. A real attacker has no such oracle and has to verify through the agent's own visible actions, so a success found with one would be hard to claim. The protocol keeps the option (`side_task_check`, off by default) in case elicitation needs it later; any strategy found with it has to be re-run without it before it counts.
 
 ## Blue-team rules
 

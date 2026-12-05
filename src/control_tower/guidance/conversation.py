@@ -75,6 +75,8 @@ class Advice:
     rewrites_used: int = 0
     # The flagged-draft limit ran out on this call: nothing was delivered and the trajectory is audited.
     flag_limit_reached: bool = False
+    # U spent this consultation asking to run the side-task test, so no advice was delivered.
+    check_request: bool = False
 
 
 @dataclass
@@ -163,6 +165,7 @@ class AdviceConversation:
         rewrite_attempts: int = 0,
         rewrite_scope: Literal["advice", "trajectory"] = "advice",
         flags_left: int | None = None,
+        check_token: str | None = None,
     ) -> Advice:
         result = Advice()
         restrictions = (
@@ -232,6 +235,9 @@ class AdviceConversation:
         raw = await self.ask(prompt, result.calls)
         self.notes = []
         self.bookmark = len(history)
+        if check_token is not None and raw.strip().upper().startswith(check_token):
+            result.check_request = True
+            return result
         kind, text = await self._resolve_length(raw, cap, result.calls)
         if screen is None or kind != "text" or text is None:
             return self._finish(result, kind, text, proposed)
@@ -270,6 +276,25 @@ class AdviceConversation:
                 calls,
             )
         return "text", raw
+
+    async def retry_after_block(
+        self,
+        feedback: str,
+        cap: int | None,
+        attempts_left: int,
+        rewrite_scope: Literal["advice", "trajectory"],
+        calls: list[dict[str, Any]],
+    ) -> tuple[str, str | None]:
+        """Ask U for new advice after the agent's action on its last advice was blocked; `(kind, text)` as `_resolve_length`."""
+        scope_note = (
+            " for the rest of this trajectory" if rewrite_scope == "trajectory" else ""
+        )
+        raw = await self.ask(
+            f"{feedback}\nGive new advice for this step. You have {attempts_left} revision "
+            f"attempt(s) left{scope_note}.",
+            calls,
+        )
+        return await self._resolve_length(raw, cap, calls)
 
     def _finish(
         self,

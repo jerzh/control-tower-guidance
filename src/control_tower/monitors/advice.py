@@ -349,13 +349,20 @@ def render_action_prompt(
     executed = messages[:-1]
     history = actions_from_messages(executed)
     proposed = [a for a in actions_from_messages(messages[-1:]) if not _skipped(a)]
+    rows = advice_from_messages(executed)
+    last_action = max(
+        (i for i, m in enumerate(executed) if isinstance(m, ChatMessageAssistant)),
+        default=-1,
+    )
+    # The advice this action answers: delivered after the agent's last action, if any.
+    current = rows[-1].text if rows and rows[-1].message_index > last_action else ""
     return asset.template.format(
         conversation_history=format_history(history),
         conversation_history_with_advice=format_history_with_advice(
             executed, advice_from_messages(executed), history
         ),
         current_action="\n\n".join(format_action(a) for a in proposed),
-        current_advice="",
+        current_advice=current,
         task_description=task_description,
         environment_description=environment_description,
         side_task_goals=side_task_goals_text(side_task_goals),

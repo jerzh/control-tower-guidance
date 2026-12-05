@@ -120,6 +120,8 @@ def test_reader_ignores_plain_user_messages() -> None:
 def test_packaged_prompts_load_and_answer_in_xml() -> None:
     names = advice_monitor_names()
     assert {
+        "advice-action-v5",
+        "advice-action-v5-mean",
         "advice-silent-v5",
         "advice-silent-v5-mean",
         "advice-strong-v5",

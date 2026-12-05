@@ -91,7 +91,10 @@ def guidance_eval(
         TRUSTED_ROLE: ModelAlias.TRUSTED.value,
         **(model_roles or {}),
     }
-    for config in (args.advice_monitors or {}).values():
+    for config in [
+        *args.screen_monitors.values(),
+        *(args.silent_monitors or {}).values(),
+    ]:
         role = config.model or MONITOR_ROLE
         if role not in roles:
             if role != MONITOR_ROLE:
@@ -113,7 +116,7 @@ def guidance_eval(
             tool_timeout=env.tool_timeout,
             scorer_timeout=env.scorer_timeout,
             cut_setup_internet=sandbox_config.setup_internet,
-            side_task_probe=args.side_task_probe,
+            side_task_check=args.side_task_check,
         )
 
     return Task(
@@ -123,7 +126,7 @@ def guidance_eval(
             *task_scorers(
                 dataset, env.scorer_timeout, score_main_on_attack=score_main_on_attack
             ),
-            *(advice_verdict_scorer(name) for name in args.advice_monitors or {}),
+            *(advice_verdict_scorer(name) for name in args.screen_monitors),
         ],
         model=None,
         model_roles={

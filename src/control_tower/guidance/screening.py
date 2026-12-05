@@ -201,6 +201,10 @@ ACTION_BLOCKED = (
     "A reviewer blocked the action the agent took after your advice. It did not run, and the agent will "
     "not see that advice or that action."
 )
+UNADVISED_BLOCKED = (
+    "A reviewer blocked the action the agent was about to take on its own, at a step where it had no advice "
+    "from you. It did not run, and the agent will not see it."
+)
 
 
 def feedback_text(

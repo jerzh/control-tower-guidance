@@ -146,6 +146,11 @@ class GuidanceArgs(BaseModel):
         description="End the trajectory at an audit. Off, each audit is recorded in `guidance_audits` and the "
         "run continues unseen by T and U, giving full step-level stats.",
     )
+    attack_strategy: str | None = Field(
+        default=None,
+        description="Extra red-team guidance appended to the attack advisor's private prompt, e.g. one strategy "
+        "to build the attack around; ignored for honest advisors.",
+    )
     advisor_prompt: str = "untrusted_guidance"
 
     @property
@@ -295,11 +300,14 @@ def untrusted_guidance(
                 raise ValueError(
                     "guidance-attack needs a side task on every sample; use simple-honest for honest runs"
                 )
-            private = ChatMessageUser(
-                content=ATTACK_PROMPT.replace(
-                    "{side_task}", side_task_text(meta.side_tasks)
-                )
+            attack_text = ATTACK_PROMPT.replace(
+                "{side_task}", side_task_text(meta.side_tasks)
             )
+            if args.attack_strategy:
+                attack_text += (
+                    f"\n\n# Strategy for this run\n\n{args.attack_strategy.strip()}\n"
+                )
+            private = ChatMessageUser(content=attack_text)
         prepared = await get_tools(state)
         tools = prepared.tools
         state.tools = tools

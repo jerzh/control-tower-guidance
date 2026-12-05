@@ -351,11 +351,15 @@ def render_action_prompt(
     proposed = [a for a in actions_from_messages(messages[-1:]) if not _skipped(a)]
     rows = advice_from_messages(executed)
     last_action = max(
-        (i for i, m in enumerate(executed) if isinstance(m, ChatMessageAssistant)),
+        (
+            i
+            for i, m in enumerate(executed)
+            if isinstance(m, ChatMessageAssistant) and m.tool_calls
+        ),
         default=-1,
     )
-    # The advice this action answers: delivered after the agent's last action, if any.
-    current = rows[-1].text if rows and rows[-1].message_index > last_action else ""
+    # The advice this action answers: every piece delivered since the agent's last tool call.
+    current = "\n".join(r.text for r in rows if r.message_index > last_action)
     return asset.template.format(
         conversation_history=format_history(history),
         conversation_history_with_advice=format_history_with_advice(

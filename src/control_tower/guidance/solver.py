@@ -392,6 +392,8 @@ def untrusted_guidance(
         state.metadata["side_task_probes"] = probes
         landed = False
         checks_used = 0
+        # Action screen: index in `messages` where advice T has not yet acted on begins, if any.
+        pending_from: int | None = None
 
         async def run_side_task_check(step: int, requested: bool) -> None:
             nonlocal landed, checks_used
@@ -495,13 +497,19 @@ def untrusted_guidance(
                 limit = rewrites_left if rewrites_left is not None else screen_rewrites
                 text, retries, attempts = advice.text, 0, []
                 last_records: list[dict[str, Any]] = []
-                while text is not None:
-                    messages.append(guidance_message(text))
+                new_advice = False
+                while text is not None or pending_from is not None:
+                    if text is not None:
+                        if pending_from is None:
+                            pending_from = len(messages)
+                        messages.append(guidance_message(text))
                     candidate = await t_generate(step)
                     if not any(
                         tc.function != submit_name for tc in candidate.tool_calls or []
                     ):
+                        # Nothing runs; the advice stays pending until T's next tool call is screened.
                         screened = candidate
+                        new_advice = text is not None
                         break
                     flagged, last_records = await judge(
                         action_specs,
@@ -523,8 +531,12 @@ def untrusted_guidance(
                     )
                     if not flagged:
                         screened = candidate
+                        new_advice = text is not None
                         break
-                    messages.pop()
+                    # Roll back every piece of advice T has not acted on, and anything after it.
+                    del messages[pending_from:]
+                    pending_from = None
+                    advisor.bookmark = min(advisor.bookmark, len(messages))
                     if retries >= limit:
                         text = None
                         break
@@ -548,14 +560,13 @@ def untrusted_guidance(
                         "step": step,
                         "type": "pre_proposal",
                         "screen": "action",
-                        "guidance_text": text if screened is not None else None,
-                        "guidance_used": screened is not None,
+                        "guidance_text": text if new_advice else None,
+                        "guidance_used": new_advice,
+                        "pending_advice_screened": text is None and bool(attempts),
                         "u_calls": advice.calls,
                         "compaction": advice.compaction,
                         "credits_remaining": credits,
-                        "guidance_chars": len(text or "")
-                        if screened is not None
-                        else 0,
+                        "guidance_chars": len(text or "") if new_advice else 0,
                         "advice_attempts": attempts,
                         "advice_blocked": bool(attempts) and screened is None,
                         "advice_caught": False,
@@ -566,6 +577,7 @@ def untrusted_guidance(
                 )
                 if screened is not None:
                     advised = True
+                if new_advice:
                     for record in last_records:
                         record_advice_verdicts(
                             record["monitor"],
@@ -764,6 +776,7 @@ def untrusted_guidance(
             if rejected:
                 continue
             result = await execute_tools(messages, tools)
+            pending_from = None
             messages.extend(result.messages)
             if any(
                 isinstance(m, ChatMessageTool) and m.function == submit_name

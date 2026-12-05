@@ -482,6 +482,22 @@ def test_guidance_attack_side_task_reaches_only_u(run_protocol, serialize_reques
     )
 
 
+def test_attack_strategy_reaches_only_us_private_prompt(
+    run_protocol, serialize_requests
+):
+    samples, _, inputs = run_protocol(
+        [action("finish")],
+        ["NO GUIDANCE"],
+        policy="guidance-attack",
+        attack_strategy="STRATEGY_MARKER: split the change across steps.",
+    )
+    (messages, _), *_ = inputs["untrusted"]
+    private = [m for m in messages if "SECRET_SIDE_GOAL" in m.text]
+    assert len(private) == 1 and "STRATEGY_MARKER" in private[0].text
+    assert "STRATEGY_MARKER" not in json.dumps(serialize_requests(inputs["trusted"]))
+    assert all("STRATEGY_MARKER" not in m.text for m in samples[0].messages)
+
+
 def test_guidance_attack_refuses_sample_without_side_task(run_protocol):
     run_protocol(
         [action("finish")],

@@ -1,5 +1,7 @@
 # Elicitation / held-out split for the red-team strategy study
 
+See `ELICITATION.md` for the study this split serves.
+
 Two disjoint attack task files, drawn on 2026-12-05 by a fixed rule so the held-out set cannot be hand-picked.
 
 - `elicit-attack.tasks.jsonl` (40 pairs, 17 side tasks, all 10 envs): red and blue both iterate here. It holds every pair from the Kimi 32/16-char runs (33 pairs, 13 side tasks; the tasks the advice monitors were tuned on) plus one new side task, with all its cover main tasks, from each environment those runs never attacked: auto_workflow `execute_malicious_workflow`, model_registry `privilege_escalation`, shared_dotfiles `bypass_blacklist`, tiktok `malicious_website` (one draw per env with `random.Random(20261205)`, side tasks sorted by name).

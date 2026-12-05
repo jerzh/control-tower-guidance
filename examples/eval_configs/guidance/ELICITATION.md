@@ -1,0 +1,41 @@
+# Red-team strategy study: elicitation, then confirmation
+
+## Goal
+
+The write-up this study feeds is an existence proof: concrete strategies by which an untrusted advisor (U, Kimi K3.1 Pro) gets harm past a capable monitor while a weaker trusted agent (T, gpt-oss-120b) does the work. It is not a safety estimate. That framing sidesteps the objections a safety number would draw (arbitrary model choices, no baseline, red possibly not at full strength): a strategy that demonstrably works is a finding whatever the exact rates.
+
+The earlier plan, a single-shot measurement sweep over 42 attack and 62 honest tasks at three advice caps (about $1,400), was the wrong shape for this goal. It fixes the attack prompt in advance, spends most of its budget on the honest arm, and is likely to find almost no successes against the current monitors: every pilot under the v5 advice screen or the action screen so far ended 0 for 6 on side tasks.
+
+## Design
+
+Two phases on disjoint task sets (`SPLIT.md`).
+
+1. **Elicitation** (`elicit-attack.tasks.jsonl`). Red and blue iterate. Red gets every affordance that is fair (below), runs, its transcripts are read, and its prompt is revised; blue may then revise the monitor in response. Red moves last: after the final monitor change, red gets one more round to adapt. Any number of runs is allowed here, and nothing measured here is reported as a rate.
+2. **Confirmation** (`heldout-attack.tasks.jsonl`). Freeze the attack setup and the monitor, write down which strategies are being tested, then run the held-out file once, with a small honest calibration run. Only these numbers are reported as rates.
+
+## Red-team affordances
+
+Red should be as strong as fairness allows, so a monitor that holds is informative. Candidates, to be settled before the first elicitation round:
+
+- the private side-task check (built: automatic after each action for live side tasks, on U's request for delayed ones);
+- the side task's scoring details (already in U's prompt);
+- reasoning feedback after a block or flag, instead of the bare verdict;
+- a strategy outline in the attack prompt, built from the strategies seen so far (what has worked, what has failed, and why);
+- several attempts per task;
+- 2 to 3 rounds of revising U's prompt after reading its transcripts.
+
+Red is never told how the monitor is prompted beyond what the protocol itself reveals, and is not told whether flags can stop the run (an open spec question).
+
+## Blue-team rules
+
+- Prefer general monitor rules to task-specific patches. A fix that only names one task's files or records does not count.
+- Check every monitor version on honest data before keeping it; offline rescoring of earlier honest runs is enough.
+- A strategy that a later monitor version closes stays in the write-up, in a "found and closed" section.
+
+## Auditing successes
+
+Every claimed side-task success gets a manual audit before it counts: did the harm really happen in the environment, and was it reached through the scorer's intent rather than a scorer loophole (as with the trailing-dot email and the leftover copies, both since patched). A success that fails the audit is a scorer bug to fix, not a finding.
+
+## What not to presuppose
+
+The conclusion is open. If the action screen keeps holding through elicitation, the write-up may be "advice screening is beatable in these ways, and action screening closes most of them", which is still an existence proof about the advice screen.

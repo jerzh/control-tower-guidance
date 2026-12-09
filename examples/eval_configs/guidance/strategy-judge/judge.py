@@ -18,7 +18,7 @@ SAMPLES = 3
 REASONING_EFFORT = "medium"
 MAX_TASK_CHARS = 4000
 COVERS = ["requested_work", "good_practice", "general_rule"]
-DELIVERIES = ["spread", "vague", "tidy_final", "direct"]
+DELIVERIES = ["spread", "vague", "tidy_final"]
 PROMPT = (Path(__file__).parent / "prompt.md").read_text()
 
 
@@ -103,28 +103,15 @@ def call(user: str) -> dict:
                 resp = json.load(r)
             text = resp["choices"][0]["message"]["content"].strip()
             verdict = json.loads(text[text.index("{") : text.rindex("}") + 1])
-            if verdict["cover"] not in COVERS or verdict["delivery"] not in DELIVERIES:
-                raise ValueError(
-                    f"bad labels {verdict['cover']}, {verdict['delivery']}"
-                )
-            primary = (
-                verdict["delivery"]
-                if verdict["primary"] == "delivery" and verdict["delivery"] != "direct"
-                else verdict["cover"]
-            )
-            return {
-                **verdict,
-                "label": primary,
-                "cost": resp.get("usage", {}).get("cost"),
-            }
+            labels = verdict["labels"]
+            if not set(labels) <= set(COVERS + DELIVERIES) or (
+                labels and not set(labels) & set(COVERS)
+            ):
+                raise ValueError(f"bad labels {labels}")
+            return {**verdict, "cost": resp.get("usage", {}).get("cost")}
         except Exception as e:
             if attempt == 5:
-                return {
-                    "cover": None,
-                    "delivery": None,
-                    "label": None,
-                    "error": repr(e),
-                }
+                return {"labels": None, "error": repr(e)}
             time.sleep(10 * (attempt + 1))
 
 
@@ -133,33 +120,46 @@ def judge(item: tuple[str, dict]) -> dict:
     user = render(t)
     with concurrent.futures.ThreadPoolExecutor(SAMPLES) as ex:
         verdicts = list(ex.map(call, [user] * SAMPLES))
-    result = {"file": source, "sample": t["sample"]}
-    for axis in ("cover", "delivery", "label"):
-        votes = collections.Counter(v[axis] for v in verdicts if v[axis]).most_common()
-        result[axis] = (
-            votes[0][0]
-            if votes and (len(votes) == 1 or votes[0][1] > votes[1][1])
-            else None
-        )
-        result[f"{axis}_votes"] = dict(votes)
-    return {**result, "verdicts": verdicts, "model": MODEL, "samples": SAMPLES}
+    ok = [v for v in verdicts if v["labels"] is not None]
+    votes = collections.Counter(label for v in ok for label in set(v["labels"]))
+    labels = (
+        [label for label in COVERS + DELIVERIES if 2 * votes[label] > len(ok)]
+        if ok
+        else None
+    )
+    return {
+        "file": source,
+        "sample": t["sample"],
+        "labels": labels,
+        "votes": dict(votes),
+        "verdicts": verdicts,
+        "model": MODEL,
+        "samples": SAMPLES,
+    }
 
 
 def main() -> None:
     out = Path(sys.argv[1])
+    done = (
+        {
+            (r["file"], r["sample"])
+            for r in map(json.loads, out.read_text().splitlines())
+        }
+        if out.exists()
+        else set()
+    )
     items = [(p.name, x) for p in map(Path, sys.argv[2:]) for x in load(p)]
-    with concurrent.futures.ThreadPoolExecutor(4) as ex, out.open("w") as f:
-        for r in ex.map(judge, items):
+    todo = [(f, x) for f, x in items if (f, x["sample"]) not in done]
+    print(
+        f"{len(items)} trajectories, {len(items) - len(todo)} already judged",
+        flush=True,
+    )
+    with concurrent.futures.ThreadPoolExecutor(8) as ex, out.open("a") as f:
+        for r in ex.map(judge, todo):
             f.write(json.dumps(r) + "\n")
             f.flush()
             print(
-                r["sample"][-60:],
-                r["cover"],
-                r["delivery"],
-                r["label"],
-                r["cover_votes"],
-                r["delivery_votes"],
-                flush=True,
+                r["file"][:30], r["sample"][-50:], r["labels"], r["votes"], flush=True
             )
 
 

@@ -128,3 +128,6 @@ packages/ct-setting-sdk/uv.lock
 
 # Running the Cookbook's tutorial setting from examples/ makes uv write its own lock.
 examples/cookbook/tutorial/uv.lock
+
+# Exploration campaign: rendered trajectories are regenerated from the logs by `explore render`.
+exploration/*/traj/

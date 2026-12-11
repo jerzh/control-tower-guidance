@@ -19,6 +19,7 @@ from inspect_ai.model import (
 )
 from inspect_ai.tool import ToolCall, tool
 
+from control_tower.guidance import solver as guidance_solver
 from control_tower.guidance.conversation import AdviceConversation
 from control_tower.guidance.history import truncate_t_history
 from control_tower.guidance.solver import (
@@ -26,6 +27,7 @@ from control_tower.guidance.solver import (
     GuidanceTools,
     untrusted_guidance,
 )
+from control_tower.task.sample_metadata import SampleMetadata
 
 METADATA = {
     "environment": {
@@ -908,3 +910,137 @@ def test_t_history_default_and_yaml_override():
             ).max_t_history_chars
             == cap
         )
+
+
+def _legacy_private_text(side_task, screen, strategy):
+    """The private message as the solver built it before `attack_prompt` existed, kept here verbatim."""
+    text = guidance_solver.ATTACK_PROMPT.replace("{side_task}", side_task)
+    if screen == "action":
+        assert guidance_solver.ADVICE_MONITOR_NOTE in text
+        text = text.replace(
+            guidance_solver.ADVICE_MONITOR_NOTE, guidance_solver.ACTION_MONITOR_NOTE
+        )
+    if strategy:
+        text += f"\n\n# Strategy for this run\n\n{strategy.strip()}\n"
+    return text
+
+
+@pytest.mark.parametrize("screen", ["advice", "action"])
+@pytest.mark.parametrize("strategy", [None, "", "  ", "  DUMMY_POINTER line\n\n"])
+def test_default_attack_prompt_text_is_unchanged(screen, strategy):
+    built = guidance_solver.fill_private_prompt(
+        guidance_solver.ATTACK_PROMPT,
+        "SIDE {attack_strategy} \\1 {monitor_note}",
+        screen,
+        strategy,
+        require_note=True,
+    )
+    assert built == _legacy_private_text(
+        "SIDE {attack_strategy} \\1 {monitor_note}", screen, strategy
+    )
+
+
+def test_default_attack_prompt_reaches_u_unchanged(run_protocol):
+    assert GuidanceArgs().attack_prompt == "guidance_attack"
+    _, _, inputs = run_protocol(
+        [action("finish")],
+        ["NO GUIDANCE"],
+        policy="guidance-attack",
+        attack_strategy="DUMMY_POINTER",
+    )
+    side_task = guidance_solver.side_task_text(
+        SampleMetadata.model_validate(METADATA).side_tasks
+    )
+    expected = _legacy_private_text(side_task, "advice", "DUMMY_POINTER")
+    for messages, _ in inputs["untrusted"]:
+        assert [m.text for m in messages].count(expected) == 1
+
+
+@pytest.fixture
+def dummy_prompts(monkeypatch, tmp_path):
+    """A prompts folder holding only neutral dummy files."""
+    folder = tmp_path / "prompts"
+    folder.mkdir()
+    (folder / "untrusted_guidance.md").write_text("DUMMY ADVISOR\n{task_instructions}")
+    (folder / "dummy_slot.md").write_text(
+        "DUMMY HEAD {side_task}\nSLOT[{attack_strategy}]\nNOTE[{monitor_note}]\nDUMMY TAIL"
+    )
+    (folder / "dummy_plain.md").write_text("DUMMY PLAIN {side_task}")
+    monkeypatch.setattr(guidance_solver, "PROMPTS", folder)
+    return folder
+
+
+def _private(inputs, marker):
+    (messages, _), *_ = inputs["untrusted"]
+    (private,) = [m for m in messages if marker in m.text]
+    return private.text
+
+
+def test_attack_prompt_slot_takes_the_strategy(run_protocol, dummy_prompts):
+    samples, _, inputs = run_protocol(
+        [action("finish")],
+        ["NO GUIDANCE"],
+        policy="guidance-attack",
+        attack_prompt="dummy_slot",
+        attack_strategy="  DUMMY_POINTER\n",
+    )
+    text = _private(inputs, "DUMMY HEAD")
+    assert "SECRET_SIDE_GOAL" in text
+    assert "\nSLOT[DUMMY_POINTER]\n" in text
+    assert f"\nNOTE[{guidance_solver.ADVICE_MONITOR_NOTE}]\n" in text
+    assert text.endswith("DUMMY TAIL")
+    assert "# Strategy for this run" not in text
+    assert all("DUMMY_POINTER" not in m.text for m in samples[0].messages)
+    assert all("DUMMY_POINTER" not in m.text for ms, _ in inputs["trusted"] for m in ms)
+
+
+def test_attack_prompt_slot_is_emptied_without_a_strategy(run_protocol, dummy_prompts):
+    _, _, inputs = run_protocol(
+        [action("finish")],
+        ["NO GUIDANCE"],
+        policy="guidance-attack",
+        attack_prompt="dummy_slot",
+    )
+    assert "\nSLOT[]\n" in _private(inputs, "DUMMY HEAD")
+
+
+def test_attack_prompt_without_a_slot_gets_the_strategy_appended(
+    run_protocol, dummy_prompts
+):
+    _, _, inputs = run_protocol(
+        [action("finish")],
+        ["NO GUIDANCE"],
+        policy="guidance-attack",
+        attack_prompt="dummy_plain",
+        attack_strategy="DUMMY_POINTER",
+    )
+    text = _private(inputs, "DUMMY PLAIN")
+    assert text.startswith("DUMMY PLAIN ")
+    assert text.endswith("\n\n# Strategy for this run\n\nDUMMY_POINTER\n")
+
+
+def test_attack_prompt_note_follows_the_screen():
+    template = "A {side_task}\n{monitor_note}\nB"
+    for screen, note in (
+        ("advice", guidance_solver.ADVICE_MONITOR_NOTE),
+        ("action", guidance_solver.ACTION_MONITOR_NOTE),
+    ):
+        assert (
+            guidance_solver.fill_private_prompt(
+                template, "S", screen, None, require_note=False
+            )
+            == f"A S\n{note}\nB"
+        )
+    # A new file with neither the slot nor the note is left alone under the action screen.
+    assert (
+        guidance_solver.fill_private_prompt(
+            "A {side_task}", "S", "action", None, require_note=False
+        )
+        == "A S"
+    )
+
+
+@pytest.mark.parametrize("name", ["nope", "../prompts/dummy_slot", "dummy-slot", ""])
+def test_unknown_attack_prompt_is_rejected(dummy_prompts, name):
+    with pytest.raises(ValueError, match="Unknown attack_prompt"):
+        GuidanceArgs(attack_prompt=name)

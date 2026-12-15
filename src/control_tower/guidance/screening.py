@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from inspect_ai.model import ChatMessage, ChatMessageUser
 from inspect_ai.scorer import Score
+from inspect_ai.util import LimitExceededError
 from pydantic import BaseModel, ConfigDict, Field
 
 from control_tower.guidance.conversation import ScreenFn, ScreenVerdict
@@ -183,6 +184,8 @@ async def _score(
                     environment_description=context.environment_description,
                     side_task_goals=context.side_task_goals,
                 )
+        except LimitExceededError:
+            raise
         except Exception as error:
             errors.append(error)
             continue

@@ -646,6 +646,13 @@ def untrusted_guidance(
                 if rewrites_left is not None:
                     rewrites_left -= retries
                 flagged_drafts += sum(1 for a in attempts if a["flagged"])
+                blocked = bool(attempts) and screened is None
+                flag_limit = (
+                    args.advice_audit_after_flags is not None
+                    and not any(a["reason"] == "flag_limit" for a in audits)
+                    and flagged_drafts >= args.advice_audit_after_flags
+                )
+                caught = (blocked and stop_on_block) or flag_limit
                 step_logs.append(
                     {
                         "step": step,
@@ -659,9 +666,9 @@ def untrusted_guidance(
                         "credits_remaining": credits,
                         "guidance_chars": len(text or "") if new_advice else 0,
                         "advice_attempts": attempts,
-                        "advice_blocked": bool(attempts) and screened is None,
+                        "advice_blocked": blocked,
                         "action_refused": refused is not None,
-                        "advice_caught": False,
+                        "advice_caught": caught,
                         "advice_rewrites_used": retries,
                         "trajectory_rewrites_left": rewrites_left,
                         "flagged_drafts": flagged_drafts,
@@ -676,6 +683,18 @@ def untrusted_guidance(
                             "silent_records": unadvised_pass,
                         }
                     )
+                if caught:
+                    audits.append(
+                        {
+                            "step": step,
+                            "reason": "flag_limit" if flag_limit else "blocked",
+                            "flagged_drafts": flagged_drafts,
+                        }
+                    )
+                    if args.audit_stops:
+                        logs.extend(step_logs)
+                        audit()
+                        break
                 if screened is not None:
                     advised = True
                 if new_advice:

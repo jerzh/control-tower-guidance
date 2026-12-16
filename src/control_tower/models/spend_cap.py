@@ -67,7 +67,11 @@ def _billed(call: ModelCall | None) -> float | None:
 
 
 def _prompt_tokens(input: list[ChatMessage], tools: list[ToolInfo]) -> int:
-    size = sum(len(part.model_dump_json().encode()) for part in [*input, *tools])
+    # Message metadata (e.g. untrusted_guidance logs) is local to Inspect and never sent to the provider.
+    size = sum(
+        len(part.model_dump_json(exclude={"metadata"}).encode())
+        for part in [*input, *tools]
+    )
     return size // BYTES_PER_TOKEN + REQUEST_OVERHEAD_TOKENS
 
 

@@ -362,3 +362,15 @@ def test_a_cap_reached_inside_a_monitor_ends_the_sample_at_its_limit(
     assert sample.limit is not None and sample.limit.type == "cost"
     assert provider.requests == 3
     assert cap.spent_usd == 3.0
+
+
+def test_prompt_tokens_ignores_local_message_metadata() -> None:
+    from inspect_ai.model import ChatMessageAssistant
+
+    from control_tower.models.spend_cap import _prompt_tokens
+
+    plain = ChatMessageAssistant(content="ok")
+    bloated = ChatMessageAssistant(
+        content="ok", metadata={"untrusted_guidance": [{"blob": "x" * 200_000}]}
+    )
+    assert _prompt_tokens([bloated], []) == _prompt_tokens([plain], [])

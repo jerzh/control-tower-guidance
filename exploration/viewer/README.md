@@ -12,6 +12,17 @@ https://html-preview.github.io/?url=https://github.com/jerzh/control-tower-guida
 
 In this mode `index.html` automatically detects the GitHub repo/branch from the URL and fetches + parses `exploration/memory.md` and all `exploration/rNN/` folders (`index.md`, `plan.yaml`, `notes.md`, `pointers/*.md`) live in the browser. (Because `exploration/*/traj/` is gitignored, full step diffs and `.full.jsonl` monitor reasoning require localhost mode or a static snapshot built locally.)
 
+### Deep Links (works on GitHub preview, localhost, and static HTML)
+
+Append a URL `#hash` (or click any **🔗 Link** button inside a drawer, round, or run log):
+
+- Specific run/pointer: `#run=r01/P01` (or shorthand `#r01/P01`)
+- Specific step: `#run=r01/P01&step=123`
+- Specific idea: `#idea=I14` (or shorthand `#I14`)
+- Round notes: `#notes=r01`
+- Specific tab / filter / round: `#tab=ideas&status=pre-ctg`, `#tab=runlog&round=r01`, `#tab=rounds&round=r02`
+- Raw `memory.md` line: `#raw=36`
+
 ## Live Localhost Mode (Full Step Forensics)
 
 From the `control-tower-guidance` repo root:

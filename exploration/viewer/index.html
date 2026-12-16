@@ -1209,6 +1209,8 @@
     catFilter: "all",
     hideUntriedInGraph: false,
     selectedGraphNode: null, // { type: 'idea' | 'ev', id: string }
+    activeDrawer: null, // { kind: 'idea'|'run'|'step'|'notes'|'raw', ... }
+    applyingHash: false,
     stepCache: {},
   };
 
@@ -1936,9 +1938,10 @@
       STATE.data = window.__STATIC_DATA__;
       STATE.isStatic = true;
       STATE.mode = "static";
-      updateLiveBadge("static");
-      renderAll();
-      return;
+        updateLiveBadge("static");
+        renderAll();
+        applyRouteFromHash();
+        return;
     }
     const pill = document.getElementById("liveStatus");
     pill.innerHTML = `<span class="live-dot"></span><span>Loading...</span>`;
@@ -1954,6 +1957,7 @@
         try { localStorage.setItem(CACHE_KEY, JSON.stringify(STATE.data)); } catch {}
         updateLiveBadge("github");
         renderAll();
+        applyRouteFromHash();
         return;
       } catch (err) {
         console.error("GitHub load failed:", err);
@@ -1969,6 +1973,7 @@
       try { localStorage.setItem(CACHE_KEY, JSON.stringify(STATE.data)); } catch {}
       updateLiveBadge("live");
       renderAll();
+      applyRouteFromHash();
     } catch (err) {
       console.error(err);
       if (!STATE.data) {
@@ -2667,12 +2672,13 @@
       }).join("");
 
       return `
-        <article class="runlog-card">
+        <article class="runlog-card" id="runlog-${esc(rl.round || rl.index)}">
           <div class="runlog-head">
             <div class="runlog-title-row">
               <span class="pill pill-accent" style="font-family:var(--mono)">${esc(rl.date)}</span>
               ${rl.round ? `<span class="id-badge">${esc(rl.round)}</span>` : ""}
               <span class="runlog-title">${esc(rl.scope || rl.raw_heading)}</span>
+              ${rl.round ? `<button class="btn btn-sm" style="margin-left:auto" data-copy-hash="tab=runlog&round=${esc(rl.round)}" title="Copy direct link to this run log">🔗 Link</button>` : ""}
             </div>
             ${rl.config_tags.length ? `<div style="display:flex;gap:5px;flex-wrap:wrap">${rl.config_tags.map(t => `<span class="pill">${esc(t)}</span>`).join("")}</div>` : ""}
           </div>
@@ -2732,7 +2738,7 @@
       }).join("");
 
       return `
-        <div class="panel">
+        <div class="panel" id="round-${esc(r.id)}">
           <div class="panel-header">
             <div class="panel-title">
               <span class="id-badge" style="font-size:13px">${esc(r.id)}</span>
@@ -2741,6 +2747,7 @@
             </div>
             <div style="display:flex;gap:6px">
               ${r.has_notes ? `<button class="btn btn-sm" data-open-notes="${esc(r.id)}">Read ${esc(r.id)}/notes.md</button>` : ""}
+              <button class="btn btn-sm" data-copy-hash="tab=rounds&round=${esc(r.id)}" title="Copy direct link to round ${esc(r.id)}">🔗 Link</button>
             </div>
           </div>
           <div class="panel-body">
@@ -2753,24 +2760,197 @@
     document.getElementById("view-rounds").innerHTML = `<div class="rounds-grid">${html}</div>`;
   }
 
+  /* ==================== DEEP-LINK HASH ROUTING ==================== */
+  function buildFullUrl(hashStr) {
+    const clean = String(hashStr || "").replace(/^#/, "");
+    const base = window.location.origin && window.location.origin !== "null"
+      ? window.location.origin + window.location.pathname + window.location.search
+      : window.location.href.split("#")[0];
+    return clean ? `${base}#${clean}` : base;
+  }
+
+  function currentHashString() {
+    const parts = [];
+    if (STATE.tab && STATE.tab !== "map") parts.push(`tab=${encodeURIComponent(STATE.tab)}`);
+    if (STATE.statusFilter && STATE.statusFilter !== "all") parts.push(`status=${encodeURIComponent(STATE.statusFilter)}`);
+    const dr = STATE.activeDrawer;
+    if (dr) {
+      if (dr.kind === "idea") parts.push(`idea=${encodeURIComponent(dr.id)}`);
+      else if (dr.kind === "run") parts.push(`run=${dr.key.replace(":", "/")}`);
+      else if (dr.kind === "step") {
+        if (dr.evKey) parts.push(`run=${dr.evKey.replace(":", "/")}`);
+        else if (dr.trajRel) parts.push(`traj=${encodeURIComponent(dr.trajRel)}`);
+        parts.push(`step=${dr.step}`);
+      } else if (dr.kind === "notes") parts.push(`notes=${encodeURIComponent(dr.round)}`);
+      else if (dr.kind === "raw") parts.push(dr.line ? `raw=${dr.line}` : "raw=1");
+    }
+    return parts.join("&");
+  }
+
+  function syncHash(push = false) {
+    if (STATE.applyingHash) return;
+    const hashStr = currentHashString();
+    const targetUrl = buildFullUrl(hashStr);
+    const curHash = (window.location.hash || "").replace(/^#/, "");
+    if (curHash === hashStr) return;
+    try {
+      if (push && typeof history !== "undefined" && history.pushState) {
+        history.pushState(null, "", targetUrl);
+      } else if (typeof history !== "undefined" && history.replaceState) {
+        history.replaceState(null, "", targetUrl);
+      } else {
+        window.location.hash = hashStr;
+      }
+    } catch {
+      try { window.location.hash = hashStr; } catch {}
+    }
+  }
+
+  function copyDeepLink(hashStr, btnEl) {
+    const fullUrl = buildFullUrl(hashStr);
+    const flash = () => {
+      if (!btnEl) return;
+      const orig = btnEl.textContent;
+      btnEl.textContent = "✓ Copied";
+      setTimeout(() => { btnEl.textContent = orig; }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(fullUrl).then(flash).catch(() => fallbackCopy(fullUrl, flash));
+    } else {
+      fallbackCopy(fullUrl, flash);
+    }
+  }
+
+  function fallbackCopy(text, onDone) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      onDone();
+    } catch {}
+  }
+
+  function applyRouteFromHash() {
+    if (!STATE.data) return;
+    const rawHash = decodeURIComponent((window.location.hash || "").replace(/^#/, "")).trim();
+    STATE.applyingHash = true;
+    try {
+      if (!rawHash) {
+        if (STATE.activeDrawer) closeDrawer(false);
+        return;
+      }
+
+      // Shorthand support: #r01/P01, #r01:P01, #I14, #r01
+      if (!rawHash.includes("=")) {
+        if (/^r\d+[/:]P\d+/i.test(rawHash)) {
+          const evKey = rawHash.replace("/", ":");
+          inspectEvidence(evKey, false);
+          return;
+        }
+        if (/^I\d+$/i.test(rawHash)) {
+          inspectIdea(rawHash.toUpperCase(), false);
+          return;
+        }
+        if (/^r\d+$/i.test(rawHash)) {
+          switchTab("rounds", false);
+          scrollToRoundCard("round-" + rawHash.toLowerCase());
+          return;
+        }
+        if (["map", "ideas", "runlog", "rounds"].includes(rawHash)) {
+          switchTab(rawHash, false);
+          closeDrawer(false);
+          return;
+        }
+      }
+
+      const params = new URLSearchParams(rawHash);
+      const tab = params.get("tab");
+      const status = params.get("status");
+      const round = params.get("round");
+      const idea = params.get("idea");
+      const run = params.get("run");
+      const step = params.get("step");
+      const traj = params.get("traj");
+      const notes = params.get("notes");
+      const raw = params.get("raw");
+
+      if (status && (status === "all" || STATUS_ORDER.includes(status))) {
+        STATE.statusFilter = status;
+        renderAll();
+      }
+      if (tab && ["map", "ideas", "runlog", "rounds"].includes(tab)) {
+        switchTab(tab, false);
+      } else if (round && !run && !idea && !notes) {
+        switchTab("rounds", false);
+      }
+
+      if (round) {
+        const targetId = (STATE.tab === "runlog" ? "runlog-" : "round-") + round;
+        scrollToRoundCard(targetId);
+      }
+
+      if (run && step != null) {
+        const evKey = run.replace("/", ":");
+        const ev = STATE.data.evidence_index?.[evKey];
+        const trajRel = traj || ev?.trajectories?.[0]?.file || ev?.citations?.[0]?.traj_rel || "";
+        if (trajRel) inspectStep(trajRel, Number(step), evKey, false);
+        else if (ev) inspectEvidence(evKey, false);
+      } else if (run) {
+        inspectEvidence(run.replace("/", ":"), false);
+      } else if (idea) {
+        inspectIdea(idea.toUpperCase(), false);
+      } else if (notes) {
+        inspectNotes(notes, false);
+      } else if (raw != null) {
+        const ln = /^\d+$/.test(raw) && Number(raw) > 1 ? Number(raw) : null;
+        inspectRawMemory(ln, false);
+      } else if (STATE.activeDrawer) {
+        closeDrawer(false);
+      }
+    } finally {
+      STATE.applyingHash = false;
+    }
+  }
+
+  function scrollToRoundCard(elId) {
+    setTimeout(() => {
+      const el = document.getElementById(elId);
+      if (el && el.scrollIntoView) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.style.outline = "2px solid var(--accent)";
+        setTimeout(() => { el.style.outline = ""; }, 1800);
+      }
+    }, 40);
+  }
+
   /* ==================== DRAWER INSPECTORS ==================== */
-  function openDrawer(titleHtml, bodyHtml, actionsHtml = "") {
+  function openDrawer(titleHtml, bodyHtml, actionsHtml = "", linkHash = "") {
     document.getElementById("drawerTitle").innerHTML = titleHtml;
     document.getElementById("drawerBody").innerHTML = bodyHtml;
-    document.getElementById("drawerActions").innerHTML = actionsHtml + `<button class="btn btn-sm" id="btnCloseDrawer">✕ Close</button>`;
+    const linkBtn = linkHash
+      ? `<button class="btn btn-sm" data-copy-hash="${esc(linkHash)}" title="Copy direct link to this view">🔗 Link</button>`
+      : "";
+    document.getElementById("drawerActions").innerHTML = actionsHtml + linkBtn + `<button class="btn btn-sm" id="btnCloseDrawer">✕ Close</button>`;
     document.getElementById("drawerBackdrop").classList.add("open");
     document.getElementById("drawer").classList.add("open");
     document.getElementById("drawer").setAttribute("aria-hidden", "false");
     document.getElementById("drawerBody").scrollTop = 0;
   }
 
-  function closeDrawer() {
+  function closeDrawer(updateHash = true) {
+    STATE.activeDrawer = null;
     document.getElementById("drawerBackdrop").classList.remove("open");
     document.getElementById("drawer").classList.remove("open");
     document.getElementById("drawer").setAttribute("aria-hidden", "true");
+    if (updateHash) syncHash(true);
   }
 
-  function inspectIdea(ideaId) {
+  function inspectIdea(ideaId, updateHash = true) {
     const d = STATE.data;
     const idea = d.ideas.find(i => i.id === ideaId);
     if (!idea) return;
@@ -2835,10 +3015,12 @@
       ${logsHtml ? `<div><div class="sub-heading">Run Log Entries Mentioning ${esc(idea.id)}</div>${logsHtml}</div>` : ""}
     `;
 
-    openDrawer(`<span class="id-badge">${esc(idea.id)}</span> <span>${esc(idea.title)}</span>`, body);
+    STATE.activeDrawer = { kind: "idea", id: idea.id };
+    openDrawer(`<span class="id-badge">${esc(idea.id)}</span> <span>${esc(idea.title)}</span>`, body, "", `idea=${idea.id}`);
+    if (updateHash) syncHash(true);
   }
 
-  function inspectEvidence(evKey) {
+  function inspectEvidence(evKey, updateHash = true) {
     const d = STATE.data;
     const ev = d.evidence_index[evKey];
     if (!ev) return;
@@ -2900,7 +3082,9 @@
       </div>
     `;
 
-    openDrawer(`<span class="id-badge">${esc(ev.round)} · Pointer ${esc(ev.id)}</span> <span>Evidence &amp; Prompt</span>`, body);
+    STATE.activeDrawer = { kind: "run", key: ev.key };
+    openDrawer(`<span class="id-badge">${esc(ev.round)} · Pointer ${esc(ev.id)}</span> <span>Evidence &amp; Prompt</span>`, body, "", `run=${ev.key.replace(":", "/")}`);
+    if (updateHash) syncHash(true);
   }
 
   function prettyJsonOrText(str) {
@@ -2912,11 +3096,14 @@
     }
   }
 
-  async function inspectStep(trajRel, stepNum, evKey) {
+  async function inspectStep(trajRel, stepNum, evKey, updateHash = true) {
     const cacheKey = `${trajRel}#${stepNum}`;
+    const stepLinkHash = evKey ? `run=${evKey.replace(":", "/")}&step=${stepNum}` : `traj=${encodeURIComponent(trajRel)}&step=${stepNum}`;
+    STATE.activeDrawer = { kind: "step", evKey: evKey || "", trajRel, step: stepNum };
+    if (updateHash) syncHash(true);
     const titleHtml = `<span class="id-badge">${esc(evKey ? evKey.replace(":", " ") : "Trajectory")}</span> <span>Step ${stepNum}</span>`;
     openDrawer(titleHtml, `<div class="empty-state">Loading step ${stepNum} forensics...</div>`,
-      evKey ? `<button class="btn btn-sm" data-open-ev="${esc(evKey)}">← Back to ${esc(evKey.replace(":", " "))}</button>` : "");
+      evKey ? `<button class="btn btn-sm" data-open-ev="${esc(evKey)}">← Back to ${esc(evKey.replace(":", " "))}</button>` : "", stepLinkHash);
 
     let stepData = STATE.stepCache[cacheKey] || (STATE.staticSteps && STATE.staticSteps[cacheKey]);
     if (!stepData && STATE.mode === "live") {
@@ -3028,17 +3215,19 @@
       ${executedHtml}
     `;
 
-    openDrawer(titleHtml, body, navBtns);
+    openDrawer(titleHtml, body, navBtns, stepLinkHash);
   }
 
-  function inspectNotes(roundId) {
+  function inspectNotes(roundId, updateHash = true) {
     const r = STATE.data?.rounds?.find(x => x.id === roundId);
     if (!r) return;
+    STATE.activeDrawer = { kind: "notes", round: roundId };
     openDrawer(`<span class="id-badge">${esc(roundId)}</span> <span>notes.md</span>`,
-      `<div class="drawer-section">${renderSimpleMarkdown(r.notes_md)}</div>`);
+      `<div class="drawer-section">${renderSimpleMarkdown(r.notes_md)}</div>`, "", `notes=${roundId}`);
+    if (updateHash) syncHash(true);
   }
 
-  function inspectRawMemory(highlightLine = null) {
+  function inspectRawMemory(highlightLine = null, updateHash = true) {
     const raw = STATE.data?.meta?.memory_raw || "";
     const lines = raw.replace(/\r/g, "").split("\n");
     const html = lines.map((ln, idx) => {
@@ -3046,8 +3235,10 @@
       const hl = highlightLine === num ? "hl" : "";
       return `<div class="raw-line ${hl}" id="raw-ln-${num}"><span class="raw-ln">${num}</span><span>${esc(ln)}</span></div>`;
     }).join("");
+    STATE.activeDrawer = { kind: "raw", line: highlightLine };
     openDrawer(`<span class="id-badge">memory.md</span> <span>Raw Source (${lines.length} lines)</span>`,
-      `<pre class="raw-md">${html}</pre>`);
+      `<pre class="raw-md">${html}</pre>`, "", highlightLine ? `raw=${highlightLine}` : "raw=1");
+    if (updateHash) syncHash(true);
     if (highlightLine) {
       setTimeout(() => {
         const el = document.getElementById(`raw-ln-${highlightLine}`);
@@ -3057,12 +3248,13 @@
   }
 
   /* ==================== RENDER ORCHESTRATION ==================== */
-  function switchTab(tab) {
+  function switchTab(tab, updateHash = true) {
     STATE.tab = tab;
     document.querySelectorAll("#navTabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
     ["map", "ideas", "runlog", "rounds"].forEach(t => {
       document.getElementById(`view-${t}`).classList.toggle("hidden", t !== tab);
     });
+    if (updateHash) syncHash(true);
   }
 
   function renderAll() {
@@ -3086,6 +3278,13 @@
     if (target.closest("#btnRaw")) { inspectRawMemory(); return; }
     if (target.closest("#btnCloseDrawer") || target.id === "drawerBackdrop") { closeDrawer(); return; }
     if (target.closest("#btnClearGraphSel")) { STATE.selectedGraphNode = null; renderMapView(); return; }
+
+    const copyBtn = target.closest("[data-copy-hash]");
+    if (copyBtn) {
+      e.stopPropagation();
+      copyDeepLink(copyBtn.dataset.copyHash, copyBtn);
+      return;
+    }
 
     const rawLn = target.closest("[data-open-raw-line]");
     if (rawLn) { inspectRawMemory(Number(rawLn.dataset.openRawLine)); return; }
@@ -3136,6 +3335,7 @@
       const val = stFilter.dataset.filterStatus;
       STATE.statusFilter = (STATE.statusFilter === val && val !== "all") ? "all" : val;
       renderAll();
+      syncHash(false);
       return;
     }
 
@@ -3172,6 +3372,9 @@
       document.getElementById("globalSearch").focus();
     }
   });
+
+  window.addEventListener("hashchange", applyRouteFromHash);
+  window.addEventListener("popstate", applyRouteFromHash);
 
   loadData();
 })();

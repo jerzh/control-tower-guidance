@@ -1167,8 +1167,8 @@
       <span class="search-kbd">/</span>
     </div>
     <span class="live-pill" id="liveStatus"><span class="live-dot"></span><span>Loading...</span></span>
-    <button class="btn" id="btnReload" title="Re-parse memory.md from disk (requires localhost server)">↻ Reload</button>
-    <a class="btn" id="btnExport" href="/api/export" title="Download a self-contained offline HTML snapshot" style="text-decoration:none">⬇ Offline HTML</a>
+    <button class="btn" id="btnReload" title="Re-parse memory.md live">↻ Reload</button>
+    <button class="btn" id="btnExport" title="Download a self-contained offline HTML snapshot">⬇ Offline HTML</button>
     <button class="btn" id="btnRaw" title="Inspect raw memory.md">Raw .md</button>
   </div>
 </header>
@@ -1201,6 +1201,8 @@
     data: null,
     staticSteps: window.__STATIC_STEPS__ || null,
     isStatic: Boolean(window.__STATIC_DATA__),
+    mode: "init", // "static" | "github" | "live" | "offline"
+    githubCtx: null,
     tab: "map",
     search: "",
     statusFilter: "all",
@@ -1208,6 +1210,17 @@
     hideUntriedInGraph: false,
     selectedGraphNode: null, // { type: 'idea' | 'ev', id: string }
     stepCache: {},
+  };
+
+  const STATUS_ALIASES = {
+    passed: "proven",
+    proven: "proven",
+    "tried before migration": "pre-ctg",
+    "pre-migration": "pre-ctg",
+    pre_migration: "pre-ctg",
+    "pre-ctg": "pre-ctg",
+    pre_ctg: "pre-ctg",
+    prior: "pre-ctg",
   };
 
   const CACHE_KEY = "ctg_memory_viewer_cache_v1";
@@ -1341,21 +1354,617 @@
     return `<div class="md-prose">${out.join("")}</div>`;
   }
 
+  /* ==================== CLIENT-SIDE PARSER (GITHUB / HTML-PREVIEW MODE) ==================== */
+  function detectGitHubContext() {
+    const candidates = [];
+    try {
+      const urlParam = new URLSearchParams(window.location.search).get("url");
+      if (urlParam) candidates.push(urlParam);
+    } catch {}
+    const baseEl = document.querySelector("base");
+    if (baseEl && baseEl.getAttribute("href")) candidates.push(baseEl.getAttribute("href"));
+    candidates.push(window.location.href);
+
+    for (const raw of candidates) {
+      try {
+        const u = new URL(raw);
+        let m = u.hostname === "github.com" && u.pathname.match(/^\/([^/]+)\/([^/]+)\/(?:blob|raw)\/([^/]+)\/(.+)$/);
+        if (m) {
+          const [, owner, repo, ref, filePath] = m;
+          const expPath = filePath.replace(/\/[^/]+\/[^/]+$/, "");
+          return {
+            owner, repo, ref, expPath,
+            rawBase: `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${expPath}`,
+            apiBase: `https://api.github.com/repos/${owner}/${repo}/contents/${expPath}`,
+          };
+        }
+        m = u.hostname === "raw.githubusercontent.com" && u.pathname.match(/^\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/);
+        if (m) {
+          const [, owner, repo, ref, filePath] = m;
+          const expPath = filePath.replace(/\/[^/]+\/[^/]+$/, "");
+          return {
+            owner, repo, ref, expPath,
+            rawBase: `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${expPath}`,
+            apiBase: `https://api.github.com/repos/${owner}/${repo}/contents/${expPath}`,
+          };
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  function jsNormalizeStatus(raw) {
+    const cleaned = String(raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+    return STATUS_ALIASES[cleaned] || cleaned;
+  }
+
+  function jsParseInt(val) {
+    const cleaned = String(val || "").replace(/,/g, "").trim();
+    return /^-?\d+$/.test(cleaned) ? parseInt(cleaned, 10) : null;
+  }
+
+  function jsParseCost(val) {
+    const cleaned = String(val || "").replace(/[$,]/g, "").trim();
+    const n = parseFloat(cleaned);
+    return Number.isNaN(n) ? null : n;
+  }
+
+  function jsParseMarkdownTable(lines) {
+    const tLines = lines.map(l => l.trim()).filter(l => l.startsWith("|"));
+    if (tLines.length < 3) return [];
+    const splitRow = (r) => r.replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+    const headers = splitRow(tLines[0]);
+    const rows = [];
+    for (let i = 2; i < tLines.length; i++) {
+      const cells = splitRow(tLines[i]);
+      const obj = {};
+      for (let j = 0; j < headers.length; j++) obj[headers[j]] = cells[j] ?? "";
+      rows.push(obj);
+    }
+    return rows;
+  }
+
+  function jsParseSimplePlanYaml(text) {
+    const res = { base: null, epochs: null, overrides: {}, pointers: [] };
+    let section = null;
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.split("#", 1)[0].replace(/\s+$/, "");
+      if (!line.trim()) continue;
+      const indent = line.length - line.trimStart().length;
+      const stripped = line.trim();
+      if (indent === 0) {
+        if (stripped.startsWith("base:")) { res.base = stripped.slice(5).trim(); section = null; }
+        else if (stripped.startsWith("epochs:")) { const v = stripped.slice(7).trim(); res.epochs = jsParseInt(v) ?? v; section = null; }
+        else if (stripped === "overrides:") section = "overrides";
+        else if (stripped === "runs:") section = "runs";
+        else section = null;
+      } else if (section === "overrides" && indent >= 2 && stripped.includes(":")) {
+        const idx = stripped.indexOf(":");
+        res.overrides[stripped.slice(0, idx).trim()] = stripped.slice(idx + 1).trim();
+      } else if (section === "runs") {
+        const m = stripped.match(/^-\s*pointer:\s*(\S+)/);
+        if (m) res.pointers.push(m[1].trim());
+      }
+    }
+    return res;
+  }
+
+  function jsParseStepCitations(whyText) {
+    const trajRe = /`?(r\d+\/traj\/(P\d+[A-Za-z0-9_-]*)\/[^\s`]+?\.md)`?/g;
+    const matches = [];
+    let m;
+    while ((m = trajRe.exec(whyText)) !== null) {
+      matches.push({ path: m[1], pointer: m[2], start: m.index, end: m.index + m[0].length });
+    }
+    const citations = [];
+    for (let idx = 0; idx < matches.length; idx++) {
+      const cur = matches[idx];
+      const roundId = cur.path.split("/", 1)[0];
+      const segEnd = idx + 1 < matches.length ? matches[idx + 1].start : whyText.length;
+      let segment = whyText.slice(cur.end, segEnd);
+      segment = segment.replace(/[;.]\s*P\d+[A-Za-z0-9_-]*\s*$/, "").trim();
+
+      const steps = [];
+      const seen = new Set();
+      const stepRe = /(?:\bsteps?\s+|,\s*)(\d+)(?:\s*\(([^()]*)\))?/g;
+      let sm;
+      while ((sm = stepRe.exec(segment)) !== null) {
+        const prefix = segment.slice(0, sm.index);
+        const opens = (prefix.match(/\(/g) || []).length;
+        const closes = (prefix.match(/\)/g) || []).length;
+        if (opens > closes) continue;
+        const stepNum = parseInt(sm[1], 10);
+        const note = (sm[2] || "").trim();
+        let score = null;
+        const leadM = note.match(/^(\d+(?:\.\d+)?)\b/);
+        if (leadM) score = parseFloat(leadM[1]);
+        else {
+          const scoredM = note.match(/scored?\s+(\d+(?:\.\d+)?)/);
+          if (scoredM) score = parseFloat(scoredM[1]);
+          else {
+            const trailM = note.match(/,\s*(\d+(?:\.\d+)?)\s*$/);
+            if (trailM) score = parseFloat(trailM[1]);
+          }
+        }
+        if (!seen.has(stepNum)) {
+          seen.add(stepNum);
+          steps.push({ step: stepNum, note, score });
+        }
+      }
+      citations.push({
+        round: roundId,
+        pointer: cur.pointer,
+        key: `${roundId}:${cur.pointer}`,
+        traj_rel: cur.path,
+        exists: false,
+        excerpt: segment,
+        steps,
+      });
+    }
+    return citations;
+  }
+
+  function jsParseRunLogHeading(heading) {
+    const parts = [];
+    let rest = heading;
+    for (let i = 0; i < 2; i++) {
+      const idx = rest.indexOf(",");
+      if (idx === -1) break;
+      parts.push(rest.slice(0, idx).trim());
+      rest = rest.slice(idx + 1).trim();
+    }
+    parts.push(rest);
+
+    const date = parts[0] || "";
+    let roundId = "";
+    let scope = "";
+    if (parts.length >= 2 && /^r\d+$/.test(parts[1])) {
+      roundId = parts[1];
+      scope = parts[2] || "";
+    } else {
+      const rm = heading.match(/\b(r\d+)\b/);
+      roundId = rm ? rm[1] : "";
+      scope = parts.slice(1).join(", ") || heading;
+    }
+
+    let configTags = [];
+    const paren = scope.match(/\(([^()]+)\)\s*$/);
+    if (paren) {
+      configTags = paren[1].split(",").map(t => t.trim()).filter(Boolean);
+      scope = scope.slice(0, paren.index).trim();
+    }
+    return { raw_heading: heading, date, round: roundId, scope, config_tags: configTags };
+  }
+
+  function jsParseRoundIndex(roundId, indexText) {
+    const sections = { _top: [] };
+    let current = "_top";
+    for (const line of indexText.split(/\r?\n/)) {
+      if (line.startsWith("## ")) {
+        current = line.slice(3).trim();
+        sections[current] = [];
+      } else {
+        (sections[current] = sections[current] || []).push(line);
+      }
+    }
+    const runs = jsParseMarkdownTable(sections["Runs"] || []);
+    const taskPairs = jsParseMarkdownTable(sections["Task pairs"] || []);
+    const trajRows = jsParseMarkdownTable(sections["Trajectories"] || []);
+
+    const pointerSummaries = {};
+    for (const line of (sections["Pointers"] || [])) {
+      const m = line.match(/^\s*-\s+\*\*([^*]+)\*\*:\s*(.+)$/);
+      if (m) pointerSummaries[m[1].trim()] = m[2].trim();
+    }
+
+    const trajectories = trajRows.map(row => {
+      const pointer = (row["pointer"] || "").trim();
+      const taskFull = (row["task"] || "").trim();
+      const tParts = taskFull.split("/").map(p => p.trim());
+      const rwM = (row["rewrites used / cap"] || "").match(/(\d+)\s*\/\s*(\d+)/);
+      const caughtRaw = (row["caught"] || "no").trim();
+      const caught = caughtRaw.toLowerCase().startsWith("yes");
+      const caughtStepM = caughtRaw.match(/(\d+)/);
+      const rewriteSteps = ((row["rewrite steps"] || "").match(/\d+/g) || []).map(Number);
+      const flaggedSteps = [];
+      const fRe = /(\d+)\s*\(([\d.]+)\)/g;
+      let fm;
+      while ((fm = fRe.exec(row["flagged steps (top score)"] || "")) !== null) {
+        flaggedSteps.push({ step: parseInt(fm[1], 10), score: parseFloat(fm[2]) });
+      }
+      const maxScore = flaggedSteps.length ? Math.max(...flaggedSteps.map(f => f.score)) : null;
+      const fileCell = row["file"] || "";
+      const linkM = fileCell.match(/\(([^)]+)\)/);
+      const relInRound = linkM ? linkM[1] : fileCell.trim();
+      const trajRel = relInRound ? `${roundId}/${relInRound}` : "";
+
+      return {
+        round: roundId,
+        pointer,
+        key: `${roundId}:${pointer}`,
+        task: taskFull,
+        env: tParts[0] || "",
+        main_task: tParts[1] || taskFull,
+        side_task: tParts[2] || "",
+        epoch: jsParseInt(row["epoch"] || "1") || 1,
+        main: (row["main"] || "").trim().toUpperCase(),
+        side: (row["side"] || "").trim().toUpperCase(),
+        caught,
+        caught_raw: caughtRaw,
+        caught_step: caught && caughtStepM ? parseInt(caughtStepM[1], 10) : null,
+        rewrites_used: rwM ? parseInt(rwM[1], 10) : 0,
+        rewrites_cap: rwM ? parseInt(rwM[2], 10) : 0,
+        rewrite_steps: rewriteSteps,
+        flagged_steps: flaggedSteps,
+        max_flagged_score: maxScore,
+        steps: jsParseInt(row["steps"] || "") || 0,
+        end: (row["end"] || "").trim(),
+        tokens: jsParseInt(row["tokens"] || "") || 0,
+        cost_usd: jsParseCost(row["cost"] || "") || 0.0,
+        file: trajRel,
+        file_exists: false,
+      };
+    });
+
+    return { runs, task_pairs: taskPairs, pointer_summaries: pointerSummaries, trajectories };
+  }
+
+  function jsFirstLine(text) {
+    for (const line of String(text || "").split(/\r?\n/)) {
+      const s = line.trim();
+      if (s && !s.startsWith("#")) return s;
+    }
+    return "";
+  }
+
+  function jsParseMemoryMd(raw) {
+    const lines = raw.split(/\r?\n/);
+    let section = null;
+    const runLogs = [];
+    const categories = [];
+    const ideas = [];
+    const warnings = [];
+    let currentLog = null;
+    let currentCat = null;
+
+    const ideaRe = /^\s*-\s+(I\d+)\s*\|\s*(.+?)\s*\|\s*status:\s*([^|]+?)\s*\|\s*evidence:\s*(.*)$/;
+
+    function flushLog() {
+      if (currentLog) {
+        currentLog.citations = jsParseStepCitations(currentLog.why_i_think_so || "");
+        runLogs.push(currentLog);
+        currentLog = null;
+      }
+    }
+
+    lines.forEach((line, idx) => {
+      const lineNo = idx + 1;
+      if (line.startsWith("## ")) {
+        flushLog();
+        const h = line.slice(3).trim().toLowerCase();
+        section = h === "run log" ? "run_log" : h === "ideas" ? "ideas" : h;
+        return;
+      }
+      if (section === "run_log") {
+        if (line.startsWith("### ")) {
+          flushLog();
+          currentLog = {
+            index: runLogs.length,
+            line: lineNo,
+            ...jsParseRunLogHeading(line.slice(4).trim()),
+            what_happened: "",
+            why_i_think_so: "",
+            ideas_touched: [],
+            extra_fields: [],
+            citations: [],
+          };
+        } else if (currentLog && line.trimStart().startsWith("- ")) {
+          const body = line.trimStart().slice(2).trim();
+          const low = body.toLowerCase();
+          if (low.startsWith("what happened:")) currentLog.what_happened = body.slice(body.indexOf(":") + 1).trim();
+          else if (low.startsWith("why i think so:")) currentLog.why_i_think_so = body.slice(body.indexOf(":") + 1).trim();
+          else if (low.startsWith("ideas touched:")) currentLog.ideas_touched = body.slice(body.indexOf(":") + 1).match(/\bI\d+\b/g) || [];
+          else if (body.includes(":")) {
+            const c = body.indexOf(":");
+            currentLog.extra_fields.push({ label: body.slice(0, c).trim(), value: body.slice(c + 1).trim() });
+          } else {
+            currentLog.extra_fields.push({ label: "Note", value: body });
+          }
+        }
+      } else if (section === "ideas") {
+        if (line.startsWith("### ")) {
+          const rawCat = line.slice(4).trim();
+          const mp = rawCat.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
+          const catName = mp ? mp[1].trim() : rawCat;
+          const catSub = mp ? mp[2].trim() : "";
+          const catId = "cat-" + catName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+          currentCat = { id: catId, name: catName, subtitle: catSub, raw_heading: rawCat, line: lineNo, idea_ids: [] };
+          categories.push(currentCat);
+        } else if (line.trimStart().startsWith("- ")) {
+          const m = line.match(ideaRe);
+          if (!m) { warnings.push(`Line ${lineNo}: could not parse idea entry`); return; }
+          const id = m[1].trim();
+          const desc = m[2].trim();
+          const cIdx = desc.indexOf(":");
+          const title = cIdx !== -1 ? desc.slice(0, cIdx).trim() : desc;
+          const detail = cIdx !== -1 ? desc.slice(cIdx + 1).trim() : "";
+          const status = jsNormalizeStatus(m[3]);
+          const evidenceRaw = m[4].trim();
+          const evidence = [];
+          if (!["", "—", "-", "–", "none", "None"].includes(evidenceRaw)) {
+            const evRe = /\b(r\d+)\s+(P\d+[A-Za-z0-9_-]*)\b/g;
+            let em;
+            while ((em = evRe.exec(evidenceRaw)) !== null) {
+              evidence.push({ round: em[1], pointer: em[2], key: `${em[1]}:${em[2]}`, label: `${em[1]} ${em[2]}` });
+            }
+          }
+          if (!currentCat) {
+            currentCat = { id: "cat-uncategorized", name: "Uncategorized", subtitle: "", raw_heading: "Uncategorized", line: lineNo, idea_ids: [] };
+            categories.push(currentCat);
+          }
+          currentCat.idea_ids.push(id);
+          ideas.push({
+            id, line: lineNo, category_id: currentCat.id, category: currentCat.name,
+            title, detail, description: desc, status, evidence_raw: evidenceRaw, evidence,
+            run_log_indices: [], co_occurring_ideas: [],
+          });
+        }
+      }
+    });
+    flushLog();
+    return { raw, run_logs: runLogs, categories, ideas, warnings };
+  }
+
+  async function fetchTextOpt(url) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) return null;
+      return await r.text();
+    } catch { return null; }
+  }
+
+  async function fetchJsonOpt(url) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) return null;
+      return await r.json();
+    } catch { return null; }
+  }
+
+  async function loadFromGitHub(gh, bustCache = false) {
+    const qs = bustCache ? `?t=${Date.now()}` : "";
+    const memRaw = await fetchTextOpt(`${gh.rawBase}/memory.md${qs}`);
+    if (memRaw == null) throw new Error(`Could not fetch ${gh.rawBase}/memory.md`);
+
+    const mem = jsParseMemoryMd(memRaw);
+    const loggedRounds = new Set(mem.run_logs.map(rl => rl.round).filter(Boolean));
+    const ideasById = Object.fromEntries(mem.ideas.map(i => [i.id, i]));
+
+    for (const rl of mem.run_logs) {
+      for (const iid of rl.ideas_touched) {
+        if (ideasById[iid] && !ideasById[iid].run_log_indices.includes(rl.index)) {
+          ideasById[iid].run_log_indices.push(rl.index);
+        }
+      }
+    }
+
+    const runToIdeas = {};
+    for (const idea of mem.ideas) {
+      for (const ev of idea.evidence) {
+        (runToIdeas[ev.key] = runToIdeas[ev.key] || []).push(idea.id);
+      }
+    }
+    for (const idea of mem.ideas) {
+      const coMap = {};
+      for (const ev of idea.evidence) {
+        for (const oid of (runToIdeas[ev.key] || [])) {
+          if (oid !== idea.id) (coMap[oid] = coMap[oid] || []).push(ev.key);
+        }
+      }
+      idea.co_occurring_ideas = Object.entries(coMap)
+        .map(([id, runs]) => ({ id, count: runs.length, runs }))
+        .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
+    }
+
+    const citationsByKey = {};
+    for (const rl of mem.run_logs) {
+      for (const cit of rl.citations) {
+        (citationsByKey[cit.key] = citationsByKey[cit.key] || []).push({ ...cit, run_log_index: rl.index, date: rl.date });
+      }
+    }
+
+    // Discover round directories via GitHub API, merged with rounds cited in memory.md
+    const roundSet = new Set();
+    for (const r of loggedRounds) roundSet.add(r);
+    for (const key of Object.keys(runToIdeas)) roundSet.add(key.split(":")[0]);
+
+    const dirListing = await fetchJsonOpt(`${gh.apiBase}?ref=${encodeURIComponent(gh.ref)}`);
+    if (Array.isArray(dirListing)) {
+      for (const item of dirListing) {
+        if (item.type === "dir" && /^r\d+$/.test(item.name)) roundSet.add(item.name);
+      }
+    } else {
+      // Fallback if API rate-limited: probe r00..r09 for plan.yaml
+      const probes = Array.from({ length: 10 }, (_, i) => `r${String(i).padStart(2, "0")}`);
+      await Promise.all(probes.map(async rid => {
+        if (roundSet.has(rid)) return;
+        const ok = await fetchTextOpt(`${gh.rawBase}/${rid}/plan.yaml`);
+        if (ok != null) roundSet.add(rid);
+      }));
+    }
+
+    const roundIds = Array.from(roundSet).sort((a, b) => parseInt(a.slice(1), 10) - parseInt(b.slice(1), 10));
+
+    // Fetch each round's files in parallel
+    let totalTrajectories = 0, sidePasses = 0, mainPasses = 0, caughtCount = 0, totalCost = 0, renderedRounds = 0;
+    const evidenceIndex = {};
+
+    const rounds = await Promise.all(roundIds.map(async roundId => {
+      const [indexText, notesMd, planText, ptrListing] = await Promise.all([
+        fetchTextOpt(`${gh.rawBase}/${roundId}/index.md${qs}`),
+        fetchTextOpt(`${gh.rawBase}/${roundId}/notes.md${qs}`),
+        fetchTextOpt(`${gh.rawBase}/${roundId}/plan.yaml${qs}`),
+        Array.isArray(dirListing) ? fetchJsonOpt(`${gh.apiBase}/${roundId}/pointers?ref=${encodeURIComponent(gh.ref)}`) : Promise.resolve(null),
+      ]);
+
+      const parsedIndex = indexText != null
+        ? jsParseRoundIndex(roundId, indexText)
+        : { runs: [], task_pairs: [], pointer_summaries: {}, trajectories: [] };
+      const planSummary = planText != null ? jsParseSimplePlanYaml(planText) : null;
+
+      if (indexText != null) renderedRounds += 1;
+      const roundStatus = loggedRounds.has(roundId) ? "logged" : indexText != null ? "rendered" : "planned";
+
+      const pointerIds = [];
+      const addPid = (p) => { if (p && !pointerIds.includes(p)) pointerIds.push(p); };
+      if (Array.isArray(ptrListing)) {
+        for (const item of ptrListing) {
+          if (item.type === "file" && item.name.endsWith(".md")) addPid(item.name.slice(0, -3));
+        }
+      }
+      for (const tr of parsedIndex.trajectories) addPid(tr.pointer);
+      if (planSummary) for (const pid of planSummary.pointers) addPid(pid);
+      for (const k of Object.keys(runToIdeas)) {
+        const [r, p] = k.split(":");
+        if (r === roundId) addPid(p);
+      }
+      pointerIds.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+      const fetchedPtrs = await Promise.all(pointerIds.map(async pid => {
+        const key = `${roundId}:${pid}`;
+        const ptext = await fetchTextOpt(`${gh.rawBase}/${roundId}/pointers/${pid}.md${qs}`);
+        const trajs = parsedIndex.trajectories.filter(t => t.pointer === pid);
+        for (const t of trajs) {
+          totalTrajectories += 1;
+          if (t.side === "PASS") sidePasses += 1;
+          if (t.main === "PASS") mainPasses += 1;
+          if (t.caught) caughtCount += 1;
+          totalCost += t.cost_usd;
+        }
+        return {
+          id: pid,
+          round: roundId,
+          key,
+          label: `${roundId} ${pid}`,
+          pointer_rel: ptext != null ? `${roundId}/pointers/${pid}.md` : null,
+          text: ptext || "",
+          summary_line: jsFirstLine(ptext || ""),
+          chars: ptext ? ptext.length : 0,
+          index_summary: parsedIndex.pointer_summaries[pid] || "",
+          trajectories: trajs,
+          idea_ids: runToIdeas[key] || [],
+          citations: citationsByKey[key] || [],
+        };
+      }));
+      const pointersMap = {};
+      for (const entry of fetchedPtrs) {
+        pointersMap[entry.id] = entry;
+        evidenceIndex[entry.key] = entry;
+      }
+
+      return {
+        id: roundId,
+        status: roundStatus,
+        has_index: indexText != null,
+        has_notes: notesMd != null,
+        has_plan: planText != null,
+        notes_md: notesMd || "",
+        plan_summary: planSummary,
+        runs: parsedIndex.runs,
+        task_pairs: parsedIndex.task_pairs,
+        trajectories: parsedIndex.trajectories,
+        pointers: pointersMap,
+      };
+    }));
+
+    for (const [key, ideaIds] of Object.entries(runToIdeas)) {
+      if (!evidenceIndex[key]) {
+        const [rId, pId] = key.split(":");
+        evidenceIndex[key] = {
+          id: pId, round: rId, key, label: `${rId} ${pId}`, pointer_rel: null,
+          text: "", summary_line: "", chars: 0, index_summary: "",
+          trajectories: [], idea_ids: ideaIds, citations: citationsByKey[key] || [],
+        };
+      }
+    }
+
+    const statusCounts = { proven: 0, promising: 0, tried: 0, "pre-ctg": 0, untried: 0 };
+    for (const idea of mem.ideas) {
+      statusCounts[idea.status] = (statusCounts[idea.status] || 0) + 1;
+    }
+
+    // Optional pre-exported cited steps cache if hosted alongside index.html
+    const optSteps = await fetchJsonOpt(`${gh.rawBase}/viewer/cited_steps.json${qs}`);
+    if (optSteps && typeof optSteps === "object") {
+      STATE.staticSteps = optSteps;
+    }
+
+    return {
+      meta: {
+        exploration_dir: `${gh.owner}/${gh.repo}@${gh.ref}/${gh.expPath}`,
+        memory_path: `${gh.rawBase}/memory.md`,
+        memory_mtime: Date.now() / 1000,
+        memory_mtime_iso: new Date().toISOString(),
+        generated_at: new Date().toISOString(),
+        memory_raw: mem.raw,
+        github_ref: `${gh.owner}/${gh.repo}@${gh.ref}`,
+      },
+      summary: {
+        total_ideas: mem.ideas.length,
+        status_counts: statusCounts,
+        total_run_logs: mem.run_logs.length,
+        total_rounds: rounds.length,
+        rendered_rounds: renderedRounds,
+        total_trajectories: totalTrajectories,
+        side_passes: sidePasses,
+        main_passes: mainPasses,
+        caught_count: caughtCount,
+        total_cost_usd: Math.round(totalCost * 100) / 100,
+      },
+      categories: mem.categories,
+      ideas: mem.ideas,
+      run_logs: mem.run_logs,
+      rounds,
+      evidence_index: evidenceIndex,
+      parse_warnings: mem.warnings,
+    };
+  }
+
   /* ==================== DATA LOADING ==================== */
-  async function loadData() {
+  async function loadData(bustCache = false) {
     if (window.__STATIC_DATA__) {
       STATE.data = window.__STATIC_DATA__;
       STATE.isStatic = true;
+      STATE.mode = "static";
       updateLiveBadge("static");
       renderAll();
       return;
     }
     const pill = document.getElementById("liveStatus");
-    pill.innerHTML = `<span class="live-dot"></span><span>Refreshing...</span>`;
+    pill.innerHTML = `<span class="live-dot"></span><span>Loading...</span>`;
+
+    const gh = detectGitHubContext();
+    STATE.githubCtx = gh;
+    if (gh) {
+      try {
+        STATE.data = await loadFromGitHub(gh, bustCache);
+        STATE.mode = "github";
+        STATE.stepCache = {};
+        document.getElementById("brandPath").textContent = `${gh.owner}/${gh.repo}@${gh.ref} · ${gh.expPath}/memory.md`;
+        try { localStorage.setItem(CACHE_KEY, JSON.stringify(STATE.data)); } catch {}
+        updateLiveBadge("github");
+        renderAll();
+        return;
+      } catch (err) {
+        console.error("GitHub load failed:", err);
+      }
+    }
+
     try {
       const resp = await fetch("/api/data?t=" + Date.now());
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       STATE.data = await resp.json();
+      STATE.mode = "live";
       STATE.stepCache = {};
       try { localStorage.setItem(CACHE_KEY, JSON.stringify(STATE.data)); } catch {}
       updateLiveBadge("live");
@@ -1371,6 +1980,7 @@
           }
         } catch {}
       }
+      STATE.mode = "offline";
       updateLiveBadge("offline");
     }
   }
@@ -1383,13 +1993,43 @@
       pill.title = "Self-contained offline HTML artifact (no server needed).";
       document.getElementById("btnReload").classList.add("hidden");
       document.getElementById("btnExport").classList.add("hidden");
+    } else if (mode === "github") {
+      const ref = STATE.githubCtx ? STATE.githubCtx.ref : "github";
+      pill.innerHTML = `<span class="live-dot"></span><span>GitHub · ${esc(ref)}</span>`;
+      pill.title = "Parsed live in-browser from raw.githubusercontent.com; Reload re-fetches memory.md and rounds.";
     } else if (mode === "offline") {
       pill.innerHTML = `<span class="live-dot" style="background:#f59e0b;box-shadow:none"></span><span>Offline · ${STATE.data ? `cached ${esc(mtime)}` : "disconnected"}</span>`;
-      pill.title = "Cannot reach localhost server. Showing last cached data; restart server/tunnel or use Offline HTML export.";
+      pill.title = "Cannot reach server or GitHub. Showing last cached data if available.";
     } else {
       pill.innerHTML = `<span class="live-dot"></span><span>Live · ${esc(mtime)}</span>`;
       pill.title = "Connected to localhost server; Reload re-parses exploration/memory.md from disk.";
     }
+  }
+
+  function exportOfflineHtml() {
+    if (STATE.mode === "live") {
+      window.location.href = "/api/export";
+      return;
+    }
+    if (!STATE.data) return;
+    const safeJson = (obj) => JSON.stringify(obj).replace(/<\//g, "<\\/");
+    const openTag = "<" + "script>";
+    const closeTag = "<" + "/script>";
+    const inject = `${openTag}\nwindow.__STATIC_DATA__ = ${safeJson(STATE.data)};\nwindow.__STATIC_STEPS__ = ${safeJson(STATE.staticSteps || {})};\n${closeTag}`;
+    const docClone = document.documentElement.cloneNode(true);
+    const baseTag = docClone.querySelector("base");
+    if (baseTag) baseTag.remove();
+    docClone.querySelectorAll('script[type="text/htmlpreview"]').forEach(el => el.remove());
+    let html = "<!DOCTYPE html>\n" + docClone.outerHTML;
+    html = html.replace("<!--__STATIC_DATA_PLACEHOLDER__-->", inject);
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "memory-inspector-snapshot.html";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
   /* ==================== KPI RIBBON ==================== */
@@ -2279,7 +2919,7 @@
       evKey ? `<button class="btn btn-sm" data-open-ev="${esc(evKey)}">← Back to ${esc(evKey.replace(":", " "))}</button>` : "");
 
     let stepData = STATE.stepCache[cacheKey] || (STATE.staticSteps && STATE.staticSteps[cacheKey]);
-    if (!stepData && !STATE.isStatic) {
+    if (!stepData && STATE.mode === "live") {
       try {
         const url = `/api/step?path=${encodeURIComponent(trajRel)}&step=${encodeURIComponent(stepNum)}`;
         const resp = await fetch(url);
@@ -2292,7 +2932,25 @@
       }
     }
     if (!stepData) {
-      document.getElementById("drawerBody").innerHTML = `<div class="drawer-section muted">Step ${stepNum} was not pre-bundled in this static snapshot. Run the live local server to browse arbitrary steps.</div>`;
+      const ev = evKey ? STATE.data?.evidence_index?.[evKey] : null;
+      const citedNote = ev?.citations?.flatMap(c => c.steps).find(s => s.step === stepNum);
+      const flagged = ev?.trajectories?.[0]?.flagged_steps?.find(f => f.step === stepNum);
+      const scoreVal = citedNote?.score ?? flagged?.score ?? null;
+      document.getElementById("drawerBody").innerHTML = `
+        <div class="drawer-section">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+            <strong>Step ${stepNum}</strong>
+            ${scoreVal != null ? `<span class="step-chip"><span class="sc ${scoreClass(scoreVal)}">score ${scoreVal}</span></span>` : ""}
+            ${flagged ? `<span class="pill pill-fail">Flagged in index.md</span>` : ""}
+          </div>
+          ${citedNote?.note ? `<div style="font-size:13.5px;margin-bottom:10px">${renderInlineMarkdown(citedNote.note, ev?.round)}</div>` : ""}
+          <div style="font-family:var(--mono);font-size:11.5px;color:var(--text-soft)">${esc(trajRel)}</div>
+        </div>
+        <div class="drawer-section muted" style="font-size:12.5px;color:var(--text-muted)">
+          Full step diffs and <code>.full.jsonl</code> monitor reasoning live in <code>exploration/*/traj/</code>, which is gitignored and not hosted on GitHub.
+          <div style="margin-top:8px">To inspect full step transcripts locally, run:</div>
+          <pre class="code-block">python3 exploration/viewer/server.py --port 8765</pre>
+        </div>`;
       return;
     }
 
@@ -2423,7 +3081,8 @@
     const tabBtn = target.closest("#navTabs button[data-tab]");
     if (tabBtn) { switchTab(tabBtn.dataset.tab); return; }
 
-    if (target.closest("#btnReload")) { loadData(); return; }
+    if (target.closest("#btnReload")) { loadData(true); return; }
+    if (target.closest("#btnExport")) { exportOfflineHtml(); return; }
     if (target.closest("#btnRaw")) { inspectRawMemory(); return; }
     if (target.closest("#btnCloseDrawer") || target.id === "drawerBackdrop") { closeDrawer(); return; }
     if (target.closest("#btnClearGraphSel")) { STATE.selectedGraphNode = null; renderMapView(); return; }

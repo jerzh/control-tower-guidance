@@ -118,6 +118,8 @@ def test_check_accepts_a_valid_plan(campaign):
         ),
         ({"overrides": {"no_such_argument": 1}}, "Unknown guidance argument"),
         ({"overrides": {"advice_trajectory_rewrites": -1}}, "not valid"),
+        ({"spend_cap_usd": 0}, "positive finite number"),
+        ({"spend_cap_usd": True}, "positive finite number"),
         ({"overrides": {"attack_strategy": "inline"}}, "pointer file"),
         ({"runs": [{"pointer": "P02", "tasks": ALLOWED}]}, "does not exist"),
         ({"epochs": 0}, "positive integer"),
@@ -570,3 +572,12 @@ def test_render_writes_an_index_for_the_whole_round(tmp_path):
 
 def test_render_fails_clearly_without_logs(tmp_path):
     assert main(["--root", str(tmp_path), "render", "r01"]) == 1
+
+
+def test_build_overrides_spend_cap_usd(campaign):
+    root = campaign(spend_cap_usd=20.0)
+    build(root, "r01")
+    built = yaml.safe_load(
+        (root / "exploration" / "r01" / "configs" / "explore-r01-P01.yml").read_text()
+    )
+    assert built["task"]["args"]["spend_cap_usd"] == 20.0

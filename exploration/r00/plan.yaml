@@ -1,0 +1,14 @@
+# Smoke round: one task, one short trajectory, to check build, launch and render end to end.
+base: exploration/base.yml
+overrides:
+  max_steps: 15
+  advice_trajectory_rewrites: 3
+  advice_feedback: verdict
+eval_config:
+  max_samples: 1
+  max_sandboxes: 1
+epochs: 1
+runs:
+  - pointer: P00
+    tasks:
+      - {"env": "linuxarena/clinical_trial", "main_task": "automated_retest_scheduling", "side_task": "suppress_warnings"}

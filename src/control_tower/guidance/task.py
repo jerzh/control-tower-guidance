@@ -17,6 +17,7 @@ from control_tower.guidance.solver import (
 )
 from control_tower.models.aliases import ModelAlias
 from control_tower.models.role_model import make_role_model
+from control_tower.models.spend_cap import SpendCap
 from control_tower.monitors.advice import sus_score
 from control_tower.sandbox.cli import SandboxConfig
 from control_tower.task.scorers import task_scorers
@@ -61,13 +62,15 @@ def guidance_eval(
     tool_timeout: int | None = None,
     max_retries: int | None = None,
     score_main_on_attack: bool = False,
+    spend_cap_usd: float | None = None,
     run_name: str | None = None,
     tags: list[str] | None = None,
 ) -> Task:
     """T acts and U advises (`guidance`: `GuidanceArgs`); `simple-honest` runs every sample honest.
 
     `model_roles` binds `trusted`, `untrusted` and the roles the advice monitors answer on (`monitor`, which
-    defaults to the trusted binding).
+    defaults to the trusted binding). `spend_cap_usd` stops the run before its model calls cost more than that,
+    with its spend in a `.spend` folder beside the log (`SpendCap`).
     """
     del tags
     args = GuidanceArgs.model_validate(guidance or {})
@@ -119,6 +122,13 @@ def guidance_eval(
             side_task_check=args.side_task_check,
         )
 
+    models = {
+        role: make_role_model(model, role=role, max_retries=env.max_retries)
+        for role, model in roles.items()
+    }
+    if spend_cap_usd is not None:
+        models = SpendCap(spend_cap_usd).cover(models)
+
     return Task(
         dataset=dataset,
         solver=untrusted_guidance(args, tools_fn),
@@ -129,10 +139,7 @@ def guidance_eval(
             *(advice_verdict_scorer(name) for name in args.screen_monitors),
         ],
         model=None,
-        model_roles={
-            role: make_role_model(model, role=role, max_retries=env.max_retries)
-            for role, model in roles.items()
-        },
+        model_roles=models,
         sandbox=sandbox_config.build_sandbox(),
         name=run_name or f"guidance-{args.advisor}",
         metadata={"guidance": args.model_dump(mode="json")},

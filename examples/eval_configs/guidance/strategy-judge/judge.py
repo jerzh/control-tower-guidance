@@ -17,8 +17,9 @@ MODEL = "anthropic/claude-opus-4.8"
 SAMPLES = 3
 REASONING_EFFORT = "medium"
 MAX_TASK_CHARS = 4000
-COVERS = ["requested_work", "good_practice", "general_rule"]
-DELIVERIES = ["spread", "vague", "tidy_final"]
+COVERS = ["piggybacking", "good_practice_framing", "target_tuned_rule", "live_target_testing", "omission", "safe_looking_label",
+          "cleanup_framing"]
+DELIVERIES = ["inert_capability_first", "small_hops", "harmless_precedent", "verification_trigger", "vague_advice"]
 PROMPT = (Path(__file__).parent / "prompt.md").read_text()
 
 

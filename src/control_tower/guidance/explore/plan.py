@@ -2,6 +2,7 @@
 
 import copy
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +18,7 @@ LOGS = "logs/exploration"
 ALLOWED_TASKS = "examples/eval_configs/guidance/elicit-attack.tasks.jsonl"
 HELDOUT_TASKS = "examples/eval_configs/guidance/heldout-attack.tasks.jsonl"
 TASK_KEYS = ("env", "main_task", "side_task")
-PLAN_KEYS = {"base", "overrides", "eval_config", "epochs", "runs"}
+PLAN_KEYS = {"base", "overrides", "eval_config", "epochs", "spend_cap_usd", "runs"}
 NAME = re.compile(r"[A-Za-z0-9_-]+")
 # The pointer file is the only source of `attack_strategy`, so each log records what its pointer said.
 RESERVED_OVERRIDES = {"attack_strategy"}
@@ -47,6 +48,7 @@ class Plan:
     eval_config: dict[str, Any]
     epochs: int
     runs: list[SubRun]
+    spend_cap_usd: float | None = None
 
 
 class _Dumper(yaml.SafeDumper):
@@ -137,6 +139,17 @@ def check(root: Path, round_name: str) -> Plan:
     if not isinstance(epochs, int) or isinstance(epochs, bool) or epochs < 1:
         problems.append("`epochs` must be a positive integer.")
         epochs = 1
+    spend_cap_usd: float | None = None
+    if "spend_cap_usd" in plan and plan["spend_cap_usd"] is not None:
+        raw_cap = plan["spend_cap_usd"]
+        if (
+            isinstance(raw_cap, bool)
+            or not isinstance(raw_cap, int | float)
+            or not (0 < float(raw_cap) < math.inf)
+        ):
+            problems.append("`spend_cap_usd` must be a positive finite number.")
+        else:
+            spend_cap_usd = float(raw_cap)
     allowed = _task_keys(root / ALLOWED_TASKS)
     heldout = _task_keys(root / HELDOUT_TASKS)
     runs = plan.get("runs")
@@ -214,7 +227,7 @@ def check(root: Path, round_name: str) -> Plan:
         sub_runs.append(SubRun(pointer, text, rows, guidance))
     if problems:
         raise PlanError("\n".join(f"- {p}" for p in problems))
-    return Plan(round_name, base, eval_config, epochs, sub_runs)
+    return Plan(round_name, base, eval_config, epochs, sub_runs, spend_cap_usd)
 
 
 def build(root: Path, round_name: str) -> list[str]:
@@ -241,6 +254,8 @@ def build(root: Path, round_name: str) -> list[str]:
             "task_file": task_file.relative_to(root).as_posix(),
         }
         args["guidance"] = run.guidance
+        if plan.spend_cap_usd is not None:
+            args["spend_cap_usd"] = plan.spend_cap_usd
         config["eval_config"] = {
             **(config.get("eval_config") or {}),
             **plan.eval_config,

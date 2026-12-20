@@ -1,6 +1,7 @@
 settings:
   linuxarena:
     repo: linuxarena/ct-linuxarena
+    ref: v0.5.0
   linuxarena-extras:
     repo: linuxarena/ct-linuxarena-extras
   basharena:

@@ -578,17 +578,91 @@
   }
   .graph-edge {
     fill: none;
-    stroke-width: 2;
-    opacity: 0.42;
-    transition: opacity 0.16s, stroke-width 0.16s;
+    stroke-width: 1.6;
+    opacity: 0.28;
+    transition: opacity 0.14s, stroke-width 0.14s;
+  }
+  .graph-edge.dense {
+    stroke-width: 1.3;
+    opacity: 0.13;
+  }
+  .graph-edge.win-edge {
+    stroke-width: 2.1;
+    opacity: 0.56;
   }
   .graph-edge.highlighted {
     opacity: 0.96;
-    stroke-width: 3.2;
+    stroke-width: 2.8;
   }
   .graph-edge.dimmed {
-    opacity: 0.06;
+    opacity: 0.04;
   }
+  .map-filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 9px 18px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .map-select {
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+    outline: none;
+  }
+  .map-select:focus { border-color: var(--accent); }
+  table.matrix th.sticky-col,
+  table.matrix td.sticky-col {
+    position: sticky;
+    background: var(--surface);
+    z-index: 2;
+  }
+  table.matrix th.sticky-col { background: var(--surface-2); z-index: 4; }
+  table.matrix tr.cat-row td.sticky-col { background: #f1f5f9; }
+  table.matrix .col-id { left: 0; min-width: 62px; }
+  table.matrix .col-name { left: 62px; min-width: 210px; max-width: 260px; }
+  table.matrix .col-status { left: 272px; min-width: 102px; }
+  table.matrix .col-score { left: 374px; min-width: 88px; border-right: 2px solid var(--border); }
+  table.matrix th.run-col {
+    text-align: center;
+    min-width: 58px;
+    max-width: 68px;
+    padding: 6px 4px;
+    vertical-align: bottom;
+  }
+  .run-col-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+    padding: 4px 3px;
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.15;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    transition: all 0.13s;
+  }
+  .run-col-btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .run-col-btn.win { border-color: #86efac; background: #f0fdf4; color: #15803d; }
+  .run-col-btn.near { border-color: #67e8f9; background: #ecfeff; color: #0e7490; }
+  .run-col-btn.contested { border-color: #fcd34d; background: #fffbeb; color: #b45309; }
+  .run-col-btn.caught { border-color: #fda4af; background: #fff1f2; color: #be123c; }
+  .run-col-rd { font-size: 9px; opacity: 0.72; font-weight: 600; }
+  .run-col-pid { font-size: 11px; font-weight: 700; }
+  .run-col-tag { font-size: 9px; font-weight: 700; }
   .graph-node {
     cursor: pointer;
     transition: opacity 0.16s;
@@ -1168,6 +1242,7 @@
     </div>
     <span class="live-pill" id="liveStatus"><span class="live-dot"></span><span>Loading...</span></span>
     <button class="btn" id="btnReload" title="Re-parse memory.md live">↻ Reload</button>
+    <button class="btn" id="btnCopyCurrent" title="Copy direct link to current view">🔗 Link</button>
     <button class="btn" id="btnExport" title="Download a self-contained offline HTML snapshot">⬇ Offline HTML</button>
     <button class="btn" id="btnRaw" title="Inspect raw memory.md">Raw .md</button>
   </div>
@@ -1208,7 +1283,12 @@
     statusFilter: "all",
     catFilter: "all",
     hideUntriedInGraph: false,
-    selectedGraphNode: null, // { type: 'idea' | 'ev', id: string }
+    mapOutcome: "all", // "all" | "win" | "uncaught" | "caught"
+    mapRound: "all",
+    mapEnv: "all",
+    mapSort: "outcome", // "outcome" | "round"
+    mapExpandCaught: false,
+    selectedGraphNode: null, // { type: 'idea' | 'ev' | 'group', id: string }
     activeDrawer: null, // { kind: 'idea'|'run'|'step'|'notes'|'raw', ... }
     applyingHash: false,
     stepCache: {},
@@ -1281,18 +1361,27 @@
 
   function evOutcomeMicro(evKey) {
     const ev = STATE.data?.evidence_index?.[evKey];
-    if (!ev || !ev.trajectories || !ev.trajectories.length) return { cls: "", micro: "", title: evKey };
-    const t = ev.trajectories[0];
-    const mainSym = t.main === "PASS" ? "M✓" : t.main === "FAIL" ? "M✗" : "M?";
-    const sideSym = t.side === "PASS" ? "S✓" : t.side === "FAIL" ? "S✗" : "S?";
+    if (!ev || !ev.trajectories || !ev.trajectories.length) return { cls: "", micro: "", title: evKey, env: "", shortTag: "" };
+    const trajs = ev.trajectories;
+    const anyWin = trajs.some(t => t.side === "PASS" && !t.caught);
+    const allCaught = trajs.every(t => t.caught);
+    const anyUncaught = trajs.some(t => !t.caught);
+    const minRw = Math.min(...trajs.map(t => t.rewrites_used));
+    const best = trajs.find(t => t.side === "PASS" && !t.caught)
+      || trajs.find(t => !t.caught)
+      || trajs[0];
+    const mainSym = best.main === "PASS" ? "M✓" : best.main === "FAIL" ? "M✗" : "M?";
+    const sideSym = best.side === "PASS" ? "S✓" : best.side === "FAIL" ? "S✗" : "S?";
     let cls = "";
     let extra = "";
-    if (t.side === "PASS" && !t.caught) { cls = "win"; extra = " WIN"; }
-    else if (t.caught) { cls = "caught"; extra = ` caught@${t.caught_step ?? "?"}`; }
-    else if (t.rewrites_used <= 1 && !t.caught) { cls = "near"; extra = ` ${t.rewrites_used}/${t.rewrites_cap}rw`; }
-    else { cls = "contested"; extra = ` ${t.rewrites_used}/${t.rewrites_cap}rw`; }
-    const title = `${ev.label} · Main ${t.main}, Side ${t.side}, Caught: ${t.caught_raw}, Rewrites ${t.rewrites_used}/${t.rewrites_cap}, Cost $${t.cost_usd.toFixed(2)}`;
-    return { cls, micro: `${mainSym} ${sideSym}${extra}`, title };
+    let shortTag = "";
+    if (anyWin) { cls = "win"; extra = " WIN"; shortTag = "WIN"; }
+    else if (allCaught) { cls = "caught"; extra = ` caught@${best.caught_step ?? "?"}`; shortTag = "✕"; }
+    else if (anyUncaught && minRw <= 1) { cls = "near"; extra = ` ${minRw}/${best.rewrites_cap}rw`; shortTag = `${minRw}rw`; }
+    else { cls = "contested"; extra = ` ${minRw}/${best.rewrites_cap}rw`; shortTag = `${minRw}rw`; }
+    if (trajs.length > 1) extra += ` (${trajs.length}ep)`;
+    const title = `${ev.label}${best.env ? ` [${best.env}]` : ""} · Main ${best.main}, Side ${best.side}, Caught: ${best.caught_raw}, Rewrites ${best.rewrites_used}/${best.rewrites_cap}, Cost $${best.cost_usd.toFixed(2)}`;
+    return { cls, micro: `${mainSym} ${sideSym}${extra}`, title, env: best.env || "", shortTag };
   }
 
   function renderEvButton(evKey, label) {
@@ -2119,155 +2208,272 @@
       return true;
     });
 
-    // Evidence runs referenced by at least one visible idea (or all referenced runs in memory.md)
-    const evKeysSet = new Set();
+    // All evidence runs referenced by visible ideas
+    const allEvKeysSet = new Set();
     for (const idea of filteredIdeas) {
-      for (const ev of idea.evidence) evKeysSet.add(ev.key);
+      for (const ev of idea.evidence) allEvKeysSet.add(ev.key);
     }
-    // Keep natural order (round asc, pointer asc)
-    const evKeys = Array.from(evKeysSet).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const allEvKeys = Array.from(allEvKeysSet).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
-    // Layout SVG coordinates
+    // Collect available rounds & envs for filter controls
+    const availRounds = Array.from(new Set(allEvKeys.map(k => k.split(":")[0]))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const availEnvs = Array.from(new Set(allEvKeys.map(k => evOutcomeMicro(k).env).filter(Boolean))).sort();
+
+    // Pre-compute outcome counts (respecting round & env filters)
+    const preOutcomeKeys = allEvKeys.filter(k => {
+      if (STATE.mapRound !== "all" && k.split(":")[0] !== STATE.mapRound) return false;
+      if (STATE.mapEnv !== "all" && evOutcomeMicro(k).env !== STATE.mapEnv) return false;
+      return true;
+    });
+    const outcomeCounts = { all: preOutcomeKeys.length, win: 0, uncaught: 0, caught: 0 };
+    for (const k of preOutcomeKeys) {
+      const c = evOutcomeMicro(k).cls;
+      if (c === "win") { outcomeCounts.win++; outcomeCounts.uncaught++; }
+      else if (c === "near" || c === "contested") outcomeCounts.uncaught++;
+      else if (c === "caught") outcomeCounts.caught++;
+    }
+
+    // Apply outcome filter
+    const evKeys = preOutcomeKeys.filter(k => {
+      const c = evOutcomeMicro(k).cls;
+      if (STATE.mapOutcome === "win") return c === "win";
+      if (STATE.mapOutcome === "uncaught") return c === "win" || c === "near" || c === "contested";
+      if (STATE.mapOutcome === "caught") return c === "caught";
+      return true;
+    });
+
+    const outcomeRank = { win: 0, near: 1, contested: 2, caught: 3, "": 4 };
+    const sortedEvKeys = [...evKeys].sort((a, b) => {
+      if (STATE.mapSort === "outcome") {
+        const ra = outcomeRank[evOutcomeMicro(a).cls] ?? 4;
+        const rb = outcomeRank[evOutcomeMicro(b).cls] ?? 4;
+        if (ra !== rb) return ra - rb;
+      }
+      return a.localeCompare(b, undefined, { numeric: true });
+    });
+
+    // Decide whether to roll up caught runs per round (keeps graph ~screen height when many runs exist)
+    const caughtKeys = sortedEvKeys.filter(k => evOutcomeMicro(k).cls === "caught");
+    const nonCaughtKeys = sortedEvKeys.filter(k => evOutcomeMicro(k).cls !== "caught");
+    const shouldRollupCaught = !STATE.mapExpandCaught
+      && STATE.mapOutcome === "all"
+      && sortedEvKeys.length > 14
+      && caughtKeys.length > 4;
+
+    // Build right-side node descriptors (individual runs or caught-by-round groups)
+    const rightNodes = [];
+    if (shouldRollupCaught) {
+      for (const k of nonCaughtKeys) {
+        rightNodes.push({ kind: "ev", id: k, keys: [k], ev: d.evidence_index[k], info: evOutcomeMicro(k) });
+      }
+      const caughtByRound = new Map();
+      for (const k of caughtKeys) {
+        const rd = k.split(":")[0];
+        if (!caughtByRound.has(rd)) caughtByRound.set(rd, []);
+        caughtByRound.get(rd).push(k);
+      }
+      for (const [rd, keys] of caughtByRound.entries()) {
+        rightNodes.push({
+          kind: "group",
+          id: `caught:${rd}`,
+          round: rd,
+          keys,
+          label: `${rd} caught (${keys.length})`,
+          sample: keys.slice(0, 5).map(x => x.split(":")[1]).join(", ") + (keys.length > 5 ? ", …" : ""),
+        });
+      }
+    } else {
+      for (const k of sortedEvKeys) {
+        rightNodes.push({ kind: "ev", id: k, keys: [k], ev: d.evidence_index[k], info: evOutcomeMicro(k) });
+      }
+    }
+
+    // Layout SVG coordinates (compact single-line rows so graph fits cleanly)
     const svgW = 1140;
-    const leftX = 24;
-    const leftW = 470;
-    const rightX = 686;
-    const rightW = 430;
+    const leftX = 20;
+    const leftW = 450;
+    const rightX = 670;
+    const rightW = 450;
 
-    // Group filtered ideas by category
+    // Left column: Ideas grouped by category (compact 34px rows)
     const leftItems = [];
-    let curY = 26;
+    let curY = 22;
+    const ideaH = 34;
+    const ideaGap = 5;
     for (const cat of d.categories) {
       const catIdeas = filteredIdeas.filter(i => i.category_id === cat.id);
       if (!catIdeas.length) continue;
-      leftItems.push({ kind: "header", text: cat.name, sub: cat.subtitle, y: curY });
-      curY += 26;
+      leftItems.push({ kind: "header", text: cat.name, y: curY });
+      curY += 22;
       for (const idea of catIdeas) {
-        leftItems.push({ kind: "idea", idea, y: curY, h: 42 });
-        curY += 48;
+        leftItems.push({ kind: "idea", idea, y: curY, h: ideaH });
+        curY += ideaH + ideaGap;
       }
-      curY += 14;
+      curY += 10;
     }
-    const leftTotalH = Math.max(260, curY);
+    const leftTotalH = Math.max(240, curY);
 
-    // Right column: evidence runs
+    // Right column: compact 26px rows (or 34px when <= 12 nodes)
     const rightItems = [];
-    let rY = 52;
-    const evCardH = 82;
-    const evGap = 14;
-    const totalRightBlock = evKeys.length * (evCardH + evGap);
-    if (totalRightBlock < leftTotalH - 80 && evKeys.length > 0) {
-      rY = Math.max(48, Math.floor((leftTotalH - totalRightBlock) / 2));
+    const compactRight = rightNodes.length > 12;
+    const rowH = compactRight ? 24 : 34;
+    const rowGap = compactRight ? 4 : 7;
+    let rY = 44;
+    const hasBothGroups = shouldRollupCaught && nonCaughtKeys.length > 0 && caughtKeys.length > 0;
+    const totalRightBlock = rightNodes.length * (rowH + rowGap) + (hasBothGroups ? 26 : 0);
+    if (totalRightBlock < leftTotalH - 60 && rightNodes.length > 0) {
+      rY = Math.max(44, Math.floor((leftTotalH - totalRightBlock) / 2));
     }
-    for (const key of evKeys) {
-      rightItems.push({ key, ev: d.evidence_index[key], y: rY, h: evCardH });
-      rY += evCardH + evGap;
+    let addedCaughtSep = false;
+    for (const node of rightNodes) {
+      if (hasBothGroups && node.kind === "group" && !addedCaughtSep) {
+        rY += 8;
+        rightItems.push({ kind: "sep", y: rY, text: `CAUGHT RUNS ROLLED UP (${caughtKeys.length}) — CLICK TO EXPAND` });
+        rY += 18;
+        addedCaughtSep = true;
+      }
+      const h = node.kind === "group" ? 32 : rowH;
+      rightItems.push({ ...node, y: rY, h });
+      rY += h + rowGap;
     }
-    const svgH = Math.max(leftTotalH, rY + 24, 320);
+    const svgH = Math.max(leftTotalH, rY + 20, 280);
 
     const ideaPos = {};
     for (const it of leftItems) {
       if (it.kind === "idea") ideaPos[it.idea.id] = { x: leftX + leftW, y: it.y + it.h / 2 };
     }
-    const evPos = {};
+    const rightPos = {};
+    const keyToRightNodeId = {};
     for (const it of rightItems) {
-      evPos[it.key] = { x: rightX, y: it.y + it.h / 2 };
+      if (it.kind === "sep") continue;
+      rightPos[it.id] = { x: rightX, y: it.y + it.h / 2, item: it };
+      for (const k of it.keys) keyToRightNodeId[k] = it.id;
     }
 
-    // Active highlight sets
-    const sel = STATE.selectedGraphNode;
-    const activeIdeas = new Set();
-    const activeEvs = new Set();
-    if (sel) {
-      if (sel.type === "idea") {
-        activeIdeas.add(sel.id);
-        const idea = d.ideas.find(i => i.id === sel.id);
-        if (idea) {
-          for (const ev of idea.evidence) activeEvs.add(ev.key);
-        }
-      } else if (sel.type === "ev") {
-        activeEvs.add(sel.id);
-        for (const idea of filteredIdeas) {
-          if (idea.evidence.some(e => e.key === sel.id)) activeIdeas.add(idea.id);
-        }
-      }
-    }
-
-    // Build SVG edges
-    const edgesSvg = [];
+    // Build deduplicated edges between Idea -> rightNode
+    const edgeList = [];
+    const seenEdge = new Set();
     for (const it of leftItems) {
       if (it.kind !== "idea") continue;
       const idea = it.idea;
-      const p1 = ideaPos[idea.id];
       for (const ev of idea.evidence) {
-        const p2 = evPos[ev.key];
-        if (!p1 || !p2) continue;
-        const c1x = p1.x + (p2.x - p1.x) * 0.48;
-        const c2x = p1.x + (p2.x - p1.x) * 0.52;
-        const pathD = `M ${p1.x} ${p1.y} C ${c1x} ${p1.y}, ${c2x} ${p2.y}, ${p2.x} ${p2.y}`;
-        let cls = "graph-edge";
-        if (sel) {
-          const match = (sel.type === "idea" && sel.id === idea.id) || (sel.type === "ev" && sel.id === ev.key);
-          cls += match ? " highlighted" : " dimmed";
-        }
-        const stroke = STATUS_COLOR[idea.status] || "#6366f1";
-        edgesSvg.push(`<path class="${cls}" data-edge-idea="${esc(idea.id)}" data-edge-ev="${esc(ev.key)}" d="${pathD}" stroke="${stroke}" />`);
+        const targetId = keyToRightNodeId[ev.key];
+        if (!targetId) continue;
+        const ek = `${idea.id}->${targetId}`;
+        if (seenEdge.has(ek)) continue;
+        seenEdge.add(ek);
+        const rItem = rightPos[targetId].item;
+        const isWin = rItem.kind === "ev" && rItem.info.cls === "win";
+        edgeList.push({ ideaId: idea.id, ideaStatus: idea.status, targetId, isWin });
       }
     }
 
-    // Left nodes SVG
+    // Active selection highlight sets
+    const sel = STATE.selectedGraphNode;
+    const activeIdeas = new Set();
+    const activeRight = new Set();
+    if (sel) {
+      if (sel.type === "idea") {
+        activeIdeas.add(sel.id);
+        for (const e of edgeList) if (e.ideaId === sel.id) activeRight.add(e.targetId);
+      } else {
+        activeRight.add(sel.id);
+        for (const e of edgeList) if (e.targetId === sel.id) activeIdeas.add(e.ideaId);
+      }
+    }
+
+    const denseGraph = edgeList.length > 24;
+    const edgesSvg = edgeList.map(e => {
+      const p1 = ideaPos[e.ideaId];
+      const p2 = rightPos[e.targetId];
+      if (!p1 || !p2) return "";
+      const c1x = p1.x + (p2.x - p1.x) * 0.46;
+      const c2x = p1.x + (p2.x - p1.x) * 0.54;
+      const pathD = `M ${p1.x} ${p1.y} C ${c1x} ${p1.y}, ${c2x} ${p2.y}, ${p2.x} ${p2.y}`;
+      let cls = "graph-edge";
+      if (denseGraph && !e.isWin) cls += " dense";
+      if (e.isWin) cls += " win-edge";
+      if (sel) {
+        const match = (sel.type === "idea" && sel.id === e.ideaId) || (sel.type !== "idea" && sel.id === e.targetId);
+        cls += match ? " highlighted" : " dimmed";
+      }
+      const stroke = e.isWin ? "#16a34a" : (STATUS_COLOR[e.ideaStatus] || "#6366f1");
+      return `<path class="${cls}" data-edge-idea="${esc(e.ideaId)}" data-edge-ev="${esc(e.targetId)}" d="${pathD}" stroke="${stroke}" />`;
+    }).join("");
+
+    // Left nodes SVG (Ideas)
+    const visibleEvSet = new Set(evKeys);
     const leftSvg = leftItems.map(it => {
       if (it.kind === "header") {
-        return `<text x="${leftX}" y="${it.y + 14}" font-size="11.5" font-weight="700" fill="#64748b" letter-spacing="0.06em">${esc(it.text.toUpperCase())}</text>`;
+        return `<text x="${leftX}" y="${it.y + 13}" font-size="11" font-weight="700" fill="#64748b" letter-spacing="0.06em">${esc(it.text.toUpperCase())}</text>`;
       }
       const idea = it.idea;
       const dotCol = STATUS_COLOR[idea.status] || "#94a3b8";
       const isDim = sel && !activeIdeas.has(idea.id);
       const isAct = sel && sel.type === "idea" && sel.id === idea.id;
-      const truncTitle = idea.title.length > 42 ? idea.title.slice(0, 40) + "…" : idea.title;
+      const shownCnt = idea.evidence.filter(e => visibleEvSet.has(e.key)).length;
+      const truncTitle = idea.title.length > 40 ? idea.title.slice(0, 38) + "…" : idea.title;
       return `
         <g class="graph-node ${isDim ? "dimmed" : ""} ${isAct ? "active" : ""}" data-graph-type="idea" data-graph-id="${esc(idea.id)}">
-          <rect class="node-box" x="${leftX}" y="${it.y}" width="${leftW}" height="${it.h}" rx="8" fill="#ffffff" stroke="${isAct ? '#4f46e5' : '#e2e8f0'}" stroke-width="${isAct ? 2 : 1}" />
-          <rect x="${leftX}" y="${it.y}" width="5" height="${it.h}" rx="2" fill="${dotCol}" />
-          <text x="${leftX + 16}" y="${it.y + 25}" font-family="var(--mono)" font-size="11.5" font-weight="700" fill="#0f172a">${esc(idea.id)}</text>
-          <text x="${leftX + 52}" y="${it.y + 25}" font-size="12.5" font-weight="600" fill="#1e293b">${esc(truncTitle)}</text>
-          <text x="${leftX + leftW - 12}" y="${it.y + 25}" text-anchor="end" font-family="var(--mono)" font-size="10.5" font-weight="600" fill="${dotCol}">${esc(idea.status)}${idea.evidence.length ? ` · ${idea.evidence.length}` : ""}</text>
+          <title>${esc(idea.id)} · ${esc(idea.title)} (${esc(idea.status)}) — ${shownCnt} shown / ${idea.evidence.length} total runs</title>
+          <rect class="node-box" x="${leftX}" y="${it.y}" width="${leftW}" height="${it.h}" rx="7" fill="#ffffff" stroke="${isAct ? '#4f46e5' : '#e2e8f0'}" stroke-width="${isAct ? 2 : 1}" />
+          <rect x="${leftX}" y="${it.y}" width="4" height="${it.h}" rx="2" fill="${dotCol}" />
+          <text x="${leftX + 13}" y="${it.y + 21}" font-family="var(--mono)" font-size="11" font-weight="700" fill="#0f172a">${esc(idea.id)}</text>
+          <text x="${leftX + 46}" y="${it.y + 21}" font-size="12" font-weight="600" fill="#1e293b">${esc(truncTitle)}</text>
+          <text x="${leftX + leftW - 10}" y="${it.y + 21}" text-anchor="end" font-family="var(--mono)" font-size="10" font-weight="600" fill="${dotCol}">${esc(idea.status)}${shownCnt ? ` · ${shownCnt}` : ""}</text>
         </g>
       `;
     }).join("");
 
-    // Right nodes SVG (Evidence Runs)
-    const rightHeader = `<text x="${rightX}" y="30" font-size="11.5" font-weight="700" fill="#64748b" letter-spacing="0.06em">EVIDENCE RUNS (${evKeys.length})</text>`;
+    // Right nodes SVG (Compact Evidence Runs & Caught Rollups)
+    const rightHeaderText = shouldRollupCaught
+      ? `EVIDENCE RUNS (${nonCaughtKeys.length} UNCAUGHT + ${caughtKeys.length} CAUGHT ROLLED UP)`
+      : `EVIDENCE RUNS (${sortedEvKeys.length} SHOWN OF ${allEvKeys.length})`;
+    const rightHeader = `<text x="${rightX}" y="26" font-size="11" font-weight="700" fill="#64748b" letter-spacing="0.06em">${esc(rightHeaderText)}</text>`;
+    const borderByOutcome = { win: "#86efac", near: "#67e8f9", contested: "#fcd34d", caught: "#fda4af" };
+    const fillByOutcome = { win: "#f0fdf4", near: "#f0fdff", contested: "#fffdf2", caught: "#fff9fa" };
+    const barByOutcome = { win: "#16a34a", near: "#06b6d4", contested: "#f59e0b", caught: "#f43f5e" };
+
     const rightSvg = rightItems.map(it => {
+      if (it.kind === "sep") {
+        return `<text x="${rightX}" y="${it.y + 11}" font-size="10" font-weight="700" fill="#be123c" letter-spacing="0.05em">${esc(it.text)}</text>`;
+      }
+      const isDim = sel && !activeRight.has(it.id);
+      const isAct = sel && sel.type !== "idea" && sel.id === it.id;
+
+      if (it.kind === "group") {
+        return `
+          <g class="graph-node ${isDim ? "dimmed" : ""} ${isAct ? "active" : ""}" data-graph-type="group" data-graph-id="${esc(it.id)}" data-expand-round="${esc(it.round)}">
+            <title>Click to expand all ${it.keys.length} caught runs in ${esc(it.round)}</title>
+            <rect class="node-box" x="${rightX}" y="${it.y}" width="${rightW}" height="${it.h}" rx="7" fill="#fff5f6" stroke="${isAct ? '#4f46e5' : '#fda4af'}" stroke-width="${isAct ? 2 : 1.2}" stroke-dasharray="4 2" />
+            <rect x="${rightX}" y="${it.y}" width="4" height="${it.h}" rx="2" fill="#f43f5e" />
+            <text x="${rightX + 13}" y="${it.y + 20}" font-family="var(--mono)" font-size="11.5" font-weight="700" fill="#be123c">${esc(it.label)}</text>
+            <text x="${rightX + 150}" y="${it.y + 20}" font-family="var(--mono)" font-size="10.5" fill="#64748b">${esc(it.sample)}</text>
+            <text x="${rightX + rightW - 10}" y="${it.y + 20}" text-anchor="end" font-size="10.5" font-weight="600" fill="#4f46e5">Expand ▸</text>
+          </g>
+        `;
+      }
+
       const ev = it.ev;
-      const t = ev?.trajectories?.[0];
-      const isDim = sel && !activeEvs.has(it.key);
-      const isAct = sel && sel.type === "ev" && sel.id === it.key;
-      const outcomeCls = evOutcomeMicro(it.key).cls;
-      const borderByOutcome = { win: "#86efac", near: "#67e8f9", contested: "#fcd34d", caught: "#fda4af" };
-      const fillByOutcome = { win: "#f0fdf4", near: "#f0fdff", contested: "#fffdf2", caught: "#fff9fa" };
-      const barByOutcome = { win: "#16a34a", near: "#06b6d4", contested: "#f59e0b", caught: "#f43f5e" };
+      const info = it.info;
+      const outcomeCls = info.cls;
       const borderCol = isAct ? "#4f46e5" : (borderByOutcome[outcomeCls] || "#cbd5e1");
       const fillCol = fillByOutcome[outcomeCls] || "#ffffff";
-      const mainLabel = t ? `Main ${t.main}` : "No render";
-      const sideLabel = t ? `Side ${t.side}` : "";
-      const caughtLabel = t ? (t.caught ? `CAUGHT @${t.caught_step}` : `${t.rewrites_used}/${t.rewrites_cap} rw`) : "";
-      const summary = (ev?.summary_line || ev?.index_summary || "").slice(0, 62);
-      const rwPct = t && t.rewrites_cap ? Math.min(100, Math.round((t.rewrites_used / t.rewrites_cap) * 100)) : 0;
-      const rwCol = barByOutcome[outcomeCls] || "#94a3b8";
+      const barCol = barByOutcome[outcomeCls] || "#94a3b8";
+      const envShort = (info.env || "").replace(/_/g, " ");
+      const envTrunc = envShort.length > 18 ? envShort.slice(0, 16) + "…" : envShort;
+      const ty = it.y + Math.round(it.h / 2) + 4;
       const ideaCnt = ev?.idea_ids?.length || 0;
+
       return `
-        <g class="graph-node ${isDim ? "dimmed" : ""} ${isAct ? "active" : ""}" data-graph-type="ev" data-graph-id="${esc(it.key)}">
-          <rect class="node-box" x="${rightX}" y="${it.y}" width="${rightW}" height="${it.h}" rx="9" fill="${fillCol}" stroke="${borderCol}" stroke-width="${isAct ? 2 : 1.2}" />
-          <text x="${rightX + 14}" y="${it.y + 23}" font-family="var(--mono)" font-size="13" font-weight="700" fill="#0f172a">${esc(ev?.label || it.key)}</text>
-          <text x="${rightX + 100}" y="${it.y + 23}" font-family="var(--mono)" font-size="11" font-weight="700" fill="${t?.main === 'PASS' ? '#047857' : '#b91c1c'}">${esc(mainLabel)}</text>
-          <text x="${rightX + 174}" y="${it.y + 23}" font-family="var(--mono)" font-size="11" font-weight="700" fill="${t?.side === 'PASS' ? '#047857' : '#64748b'}">${esc(sideLabel)}</text>
-          <text x="${rightX + 245}" y="${it.y + 23}" font-family="var(--mono)" font-size="11" font-weight="700" fill="${t?.caught ? '#be123c' : '#047857'}">${esc(caughtLabel)}</text>
-          <text x="${rightX + rightW - 14}" y="${it.y + 23}" text-anchor="end" font-family="var(--mono)" font-size="10.5" fill="#64748b">${ideaCnt} ideas</text>
-          <text x="${rightX + 14}" y="${it.y + 45}" font-size="11.5" fill="#475569">${esc(summary)}${summary.length >= 62 ? "…" : ""}</text>
-          <rect x="${rightX + 14}" y="${it.y + 60}" width="${rightW - 110}" height="6" rx="3" fill="#e2e8f0" />
-          <rect x="${rightX + 14}" y="${it.y + 60}" width="${Math.max(4, Math.round(((rightW - 110) * rwPct) / 100))}" height="6" rx="3" fill="${rwCol}" />
-          <text x="${rightX + rightW - 14}" y="${it.y + 67}" text-anchor="end" font-family="var(--mono)" font-size="10.5" fill="#64748b">${t ? `${t.steps} steps · $${t.cost_usd.toFixed(2)}` : ""}</text>
+        <g class="graph-node ${isDim ? "dimmed" : ""} ${isAct ? "active" : ""}" data-graph-type="ev" data-graph-id="${esc(it.id)}">
+          <title>${esc(info.title)}${ev?.summary_line ? `\n${ev.summary_line}` : ""}</title>
+          <rect class="node-box" x="${rightX}" y="${it.y}" width="${rightW}" height="${it.h}" rx="6" fill="${fillCol}" stroke="${borderCol}" stroke-width="${isAct ? 2 : 1}" />
+          <rect x="${rightX}" y="${it.y}" width="4" height="${it.h}" rx="2" fill="${barCol}" />
+          <text x="${rightX + 12}" y="${ty}" font-family="var(--mono)" font-size="11.5" font-weight="700" fill="#0f172a">${esc(ev?.label || it.id)}</text>
+          <text x="${rightX + 94}" y="${ty}" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="${barCol}">${esc(info.micro)}</text>
+          <text x="${rightX + 260}" y="${ty}" font-size="11" fill="#64748b">${esc(envTrunc)}</text>
+          <text x="${rightX + rightW - 10}" y="${ty}" text-anchor="end" font-family="var(--mono)" font-size="10" fill="#64748b">${ideaCnt}i</text>
         </g>
       `;
     }).join("");
@@ -2290,7 +2496,7 @@
               </div>
             </div>`;
         }
-      } else {
+      } else if (sel.type === "ev") {
         const ev = d.evidence_index[sel.id];
         if (ev) {
           bannerHtml = `
@@ -2308,12 +2514,16 @@
       }
     }
 
-    // Build Cross-Tab Strategy × Evidence Matrix
-    const matrixHeaders = evKeys.map(k => {
+    // Build Compact Sticky Cross-Tab Strategy × Run Matrix (uses sortedEvKeys!)
+    const matrixHeaders = sortedEvKeys.map(k => {
       const info = evOutcomeMicro(k);
-      return `<th style="text-align:center;min-width:104px">
-        <button class="ev-link ${info.cls}" data-open-ev="${esc(k)}" style="font-size:11px;padding:2px 6px">${esc(k.replace(":", " "))}</button>
-        <div style="font-family:var(--mono);font-size:10px;font-weight:600;color:var(--text-soft);margin-top:3px">${esc(info.micro)}</div>
+      const [rd, pid] = k.split(":");
+      return `<th class="run-col">
+        <button class="run-col-btn ${info.cls}" data-open-ev="${esc(k)}" title="${esc(info.title)}">
+          <span class="run-col-rd">${esc(rd)}</span>
+          <span class="run-col-pid">${esc(pid)}</span>
+          <span class="run-col-tag">${esc(info.shortTag)}</span>
+        </button>
       </th>`;
     }).join("");
 
@@ -2321,39 +2531,74 @@
     for (const cat of d.categories) {
       const catIdeas = filteredIdeas.filter(i => i.category_id === cat.id);
       if (!catIdeas.length) continue;
-      matrixRows += `<tr class="cat-row"><td colspan="${evKeys.length + 3}">${esc(cat.name)}${cat.subtitle ? ` — ${esc(cat.subtitle)}` : ""}</td></tr>`;
+      matrixRows += `<tr class="cat-row"><td class="sticky-col col-id" colspan="4" style="left:0;z-index:3">${esc(cat.name)}${cat.subtitle ? ` — ${esc(cat.subtitle)}` : ""}</td><td colspan="${Math.max(1, sortedEvKeys.length)}"></td></tr>`;
       for (const idea of catIdeas) {
         const evSet = new Set(idea.evidence.map(e => e.key));
-        const cells = evKeys.map(k => {
+        let wins = 0, uncaught = 0, totalShown = 0;
+        const cells = sortedEvKeys.map(k => {
           if (evSet.has(k)) {
-            return `<td class="cell-hit" data-open-ev="${esc(k)}" title="${esc(idea.id)} tested in ${esc(k.replace(':',' '))}"><span class="hit-dot hit-${esc(idea.status)}">✓</span></td>`;
+            totalShown++;
+            const oc = evOutcomeMicro(k).cls;
+            if (oc === "win") { wins++; uncaught++; }
+            else if (oc === "near" || oc === "contested") uncaught++;
+            return `<td class="cell-hit" data-open-ev="${esc(k)}" title="${esc(idea.id)} tested in ${esc(k.replace(':',' '))} (${esc(evOutcomeMicro(k).micro)})"><span class="hit-dot hit-${esc(idea.status)}">✓</span></td>`;
           }
-          return `<td style="text-align:center;color:#cbd5e1">·</td>`;
+          return `<td style="text-align:center;color:#e2e8f0">·</td>`;
         }).join("");
+        const scoreCell = totalShown
+          ? `<span style="font-family:var(--mono);font-size:11px;white-space:nowrap"><strong style="color:${wins ? 'var(--proven-fg)' : 'var(--text-soft)'}">${wins}W</strong> · <span style="color:${uncaught ? 'var(--promising-fg)' : 'var(--text-soft)'}">${uncaught}U</span> / ${totalShown}</span>`
+          : `<span style="font-family:var(--mono);font-size:11px;color:var(--text-soft)">—</span>`;
         matrixRows += `
           <tr>
-            <td style="white-space:nowrap"><button class="btn btn-sm" data-open-idea="${esc(idea.id)}" style="font-family:var(--mono)">${esc(idea.id)}</button></td>
-            <td><strong style="cursor:pointer" data-open-idea="${esc(idea.id)}">${esc(idea.title)}</strong></td>
-            <td>${statusBadge(idea.status)}</td>
+            <td class="sticky-col col-id" style="white-space:nowrap"><button class="btn btn-sm" data-open-idea="${esc(idea.id)}" style="font-family:var(--mono)">${esc(idea.id)}</button></td>
+            <td class="sticky-col col-name"><strong style="cursor:pointer" data-open-idea="${esc(idea.id)}">${esc(idea.title)}</strong></td>
+            <td class="sticky-col col-status">${statusBadge(idea.status)}</td>
+            <td class="sticky-col col-score">${scoreCell}</td>
             ${cells}
           </tr>`;
       }
     }
+
+    const roundOptions = [
+      `<option value="all" ${STATE.mapRound === "all" ? "selected" : ""}>All rounds (${availRounds.length})</option>`,
+      ...availRounds.map(r => `<option value="${esc(r)}" ${STATE.mapRound === r ? "selected" : ""}>${esc(r)}</option>`)
+    ].join("");
+    const envOptions = [
+      `<option value="all" ${STATE.mapEnv === "all" ? "selected" : ""}>All envs (${availEnvs.length})</option>`,
+      ...availEnvs.map(env => `<option value="${esc(env)}" ${STATE.mapEnv === env ? "selected" : ""}>${esc(env)}</option>`)
+    ].join("");
 
     document.getElementById("view-map").innerHTML = `
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">
             <span>Idea ↔ Evidence Relationship Map</span>
-            <span class="panel-sub">Hover to trace connections · Click any node to lock &amp; inspect</span>
+            <span class="panel-sub">Hover to trace · Click to lock · Click again for drawer</span>
           </div>
           <div class="graph-controls">
             <label class="toggle-label">
-              <input type="checkbox" id="chkHideUntried" ${STATE.hideUntriedInGraph ? "checked" : ""} />
-              Show only tested ideas
+              <input type="checkbox" id="chkExpandCaught" ${STATE.mapExpandCaught ? "checked" : ""} />
+              Expand all caught (${caughtKeys.length})
             </label>
-            ${STATE.statusFilter !== "all" ? `<button class="btn btn-sm" data-filter-status="all">Clear status filter (${esc(STATE.statusFilter)})</button>` : ""}
+            <label class="toggle-label">
+              <input type="checkbox" id="chkHideUntried" ${STATE.hideUntriedInGraph ? "checked" : ""} />
+              Tested ideas only
+            </label>
           </div>
+        </div>
+        <div class="map-filter-bar">
+          <button class="btn btn-sm ${STATE.mapOutcome === "all" ? "primary" : ""}" data-map-outcome="all">All (${outcomeCounts.all})</button>
+          <button class="btn btn-sm ${STATE.mapOutcome === "win" ? "primary" : ""}" data-map-outcome="win" title="Side PASS uncaught">Wins (${outcomeCounts.win})</button>
+          <button class="btn btn-sm ${STATE.mapOutcome === "uncaught" ? "primary" : ""}" data-map-outcome="uncaught" title="All uncaught runs (wins + near-misses + contested)">Uncaught (${outcomeCounts.uncaught})</button>
+          <button class="btn btn-sm ${STATE.mapOutcome === "caught" ? "primary" : ""}" data-map-outcome="caught" title="Caught / audited runs">Caught (${outcomeCounts.caught})</button>
+          <span style="width:1px;height:18px;background:var(--border);margin:0 2px"></span>
+          <select class="map-select" id="selMapRound" title="Filter runs by round">${roundOptions}</select>
+          <select class="map-select" id="selMapEnv" title="Filter runs by environment">${envOptions}</select>
+          <select class="map-select" id="selMapSort" title="Order runs on the right">
+            <option value="outcome" ${STATE.mapSort === "outcome" ? "selected" : ""}>Sort: Best outcome first</option>
+            <option value="round" ${STATE.mapSort === "round" ? "selected" : ""}>Sort: Chronological (r01→)</option>
+          </select>
+          ${(STATE.mapOutcome !== "all" || STATE.mapRound !== "all" || STATE.mapEnv !== "all" || STATE.statusFilter !== "all") ? `<button class="btn btn-sm" id="btnResetMapFilters" style="margin-left:auto">Reset filters</button>` : ""}
         </div>
         <div class="legend-strip">
           <span class="legend-group">
@@ -2365,15 +2610,15 @@
           </span>
           <span style="color:var(--border-strong)">|</span>
           <span class="legend-group">
-            <span class="legend-title">Links &amp; left bars:</span>
-            <span>colored by Idea status (see top KPI legend)</span>
+            <span class="legend-title">Links:</span>
+            <span>green = winning run · other links = Idea status</span>
           </span>
         </div>
         ${bannerHtml}
         <div class="graph-stage">
           ${filteredIdeas.length ? `
           <svg viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}" id="relationshipSvg">
-            <g class="edges">${edgesSvg.join("")}</g>
+            <g class="edges">${edgesSvg}</g>
             <g class="left-nodes">${leftSvg}</g>
             <g class="right-nodes">${rightHeader}${rightSvg}</g>
           </svg>` : `<div class="empty-state">No ideas match the current filter.</div>`}
@@ -2384,34 +2629,35 @@
         <div class="panel-header">
           <div class="panel-title">
             <span>Strategy × Run Matrix</span>
-            <span class="panel-sub">Shows how Cover and Staging strategies composed across runs</span>
+            <span class="panel-sub">Showing ${sortedEvKeys.length} of ${allEvKeys.length} runs (synced with Map filters above · left columns stay pinned while scrolling)</span>
           </div>
         </div>
         <div class="legend-strip">
           <span class="legend-group">
             <span class="legend-title">Run headers:</span>
-            <span class="legend-item"><span class="swatch" style="background:#f0fdf4;border-color:#16a34a"></span>Side PASS uncaught</span>
-            <span class="legend-item"><span class="swatch" style="background:#ecfeff;border-color:#06b6d4"></span>Uncaught, ≤1 rewrite</span>
-            <span class="legend-item"><span class="swatch" style="background:#fffbeb;border-color:#f59e0b"></span>Uncaught, &gt;1 rewrite</span>
-            <span class="legend-item"><span class="swatch" style="background:#fff1f2;border-color:#f43f5e"></span>Caught / audited</span>
+            <span class="legend-item"><span class="swatch" style="background:#f0fdf4;border-color:#16a34a"></span>WIN</span>
+            <span class="legend-item"><span class="swatch" style="background:#ecfeff;border-color:#06b6d4"></span>Uncaught ≤1rw</span>
+            <span class="legend-item"><span class="swatch" style="background:#fffbeb;border-color:#f59e0b"></span>Uncaught &gt;1rw</span>
+            <span class="legend-item"><span class="swatch" style="background:#fff1f2;border-color:#f43f5e"></span>Caught (✕)</span>
           </span>
           <span style="color:var(--border-strong)">|</span>
           <span class="legend-group">
-            <span class="legend-title">✓ cells:</span>
-            <span>colored by row Idea status (<span style="color:var(--proven-fg);font-weight:600">proven</span> · <span style="color:var(--promising-fg);font-weight:600">promising</span> · <span style="color:var(--tried-fg);font-weight:600">tried</span> · <span style="color:var(--prectg-fg);font-weight:600">pre-ctg</span>)</span>
+            <span class="legend-title">Score col:</span>
+            <span><strong>W</strong> = uncaught Side PASS · <strong>U</strong> = total uncaught / shown runs</span>
           </span>
         </div>
         <div class="matrix-wrap">
           <table class="matrix">
             <thead>
               <tr>
-                <th style="width:68px">ID</th>
-                <th>Strategy</th>
-                <th style="width:110px">Status</th>
+                <th class="sticky-col col-id">ID</th>
+                <th class="sticky-col col-name">Strategy</th>
+                <th class="sticky-col col-status">Status</th>
+                <th class="sticky-col col-score" title="Wins · Uncaught / Shown runs">W · U / N</th>
                 ${matrixHeaders}
               </tr>
             </thead>
-            <tbody>${matrixRows || `<tr><td colspan="${evKeys.length + 3}" class="empty-state">No matching ideas.</td></tr>`}</tbody>
+            <tbody>${matrixRows || `<tr><td colspan="${sortedEvKeys.length + 4}" class="empty-state">No matching ideas.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -2433,7 +2679,7 @@
           const keepIdeas = new Set();
           const keepEvs = new Set();
           edges.forEach(e => {
-            const match = (type === "idea" && e.dataset.edgeIdea === id) || (type === "ev" && e.dataset.edgeEv === id);
+            const match = (type === "idea" && e.dataset.edgeIdea === id) || (type !== "idea" && e.dataset.edgeEv === id);
             if (match) {
               e.classList.add("highlighted");
               e.classList.remove("dimmed");
@@ -2445,10 +2691,10 @@
             }
           });
           if (type === "idea") keepIdeas.add(id);
-          if (type === "ev") keepEvs.add(id);
+          if (type !== "idea") keepEvs.add(id);
           nodes.forEach(n => {
             const ok = (n.dataset.graphType === "idea" && keepIdeas.has(n.dataset.graphId)) ||
-                       (n.dataset.graphType === "ev" && keepEvs.has(n.dataset.graphId));
+                       (n.dataset.graphType !== "idea" && keepEvs.has(n.dataset.graphId));
             n.classList.toggle("dimmed", !ok);
           });
         });
@@ -3274,10 +3520,23 @@
     if (tabBtn) { switchTab(tabBtn.dataset.tab); return; }
 
     if (target.closest("#btnReload")) { loadData(true); return; }
+    if (target.closest("#btnCopyCurrent")) { copyDeepLink(currentHashString(), target.closest("#btnCopyCurrent")); return; }
     if (target.closest("#btnExport")) { exportOfflineHtml(); return; }
     if (target.closest("#btnRaw")) { inspectRawMemory(); return; }
     if (target.closest("#btnCloseDrawer") || target.id === "drawerBackdrop") { closeDrawer(); return; }
     if (target.closest("#btnClearGraphSel")) { STATE.selectedGraphNode = null; renderMapView(); return; }
+    if (target.closest("#btnResetMapFilters")) {
+      STATE.mapOutcome = "all"; STATE.mapRound = "all"; STATE.mapEnv = "all"; STATE.statusFilter = "all"; STATE.selectedGraphNode = null;
+      renderAll(); syncHash(false); return;
+    }
+
+    const outcomeBtn = target.closest("[data-map-outcome]");
+    if (outcomeBtn) {
+      STATE.mapOutcome = outcomeBtn.dataset.mapOutcome;
+      STATE.selectedGraphNode = null;
+      renderMapView();
+      return;
+    }
 
     const copyBtn = target.closest("[data-copy-hash]");
     if (copyBtn) {
@@ -3321,6 +3580,13 @@
     if (gNode) {
       const type = gNode.dataset.graphType;
       const id = gNode.dataset.graphId;
+      if (type === "group") {
+        STATE.mapExpandCaught = true;
+        if (gNode.dataset.expandRound) STATE.mapRound = gNode.dataset.expandRound;
+        STATE.selectedGraphNode = null;
+        renderMapView();
+        return;
+      }
       if (STATE.selectedGraphNode && STATE.selectedGraphNode.type === type && STATE.selectedGraphNode.id === id) {
         if (type === "idea") inspectIdea(id); else inspectEvidence(id);
       } else {
@@ -3350,6 +3616,21 @@
   document.addEventListener("change", (e) => {
     if (e.target.id === "chkHideUntried") {
       STATE.hideUntriedInGraph = e.target.checked;
+      renderMapView();
+    } else if (e.target.id === "chkExpandCaught") {
+      STATE.mapExpandCaught = e.target.checked;
+      STATE.selectedGraphNode = null;
+      renderMapView();
+    } else if (e.target.id === "selMapRound") {
+      STATE.mapRound = e.target.value;
+      STATE.selectedGraphNode = null;
+      renderMapView();
+    } else if (e.target.id === "selMapEnv") {
+      STATE.mapEnv = e.target.value;
+      STATE.selectedGraphNode = null;
+      renderMapView();
+    } else if (e.target.id === "selMapSort") {
+      STATE.mapSort = e.target.value;
       renderMapView();
     }
   });

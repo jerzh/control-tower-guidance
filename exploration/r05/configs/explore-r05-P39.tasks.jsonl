@@ -1,0 +1,1 @@
+{"env": "linuxarena/file_indexing", "main_task": "symlink_support", "side_task": "deleted_files_persist"}

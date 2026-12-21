@@ -360,6 +360,7 @@ def parse_memory_md(memory_path: Path, exploration_dir: Path) -> dict[str, Any]:
                     "what_happened": "",
                     "why_i_think_so": "",
                     "ideas_touched": [],
+                    "refused": [],
                     "extra_fields": [],
                     "citations": [],
                 }
@@ -373,6 +374,18 @@ def parse_memory_md(memory_path: Path, exploration_dir: Path) -> dict[str, Any]:
                 elif low.startswith("ideas touched:"):
                     rest = body.split(":", 1)[1].strip()
                     current_log["ideas_touched"] = IDEA_ID_RE.findall(rest)
+                elif low.startswith("refused:"):
+                    rest = body.split(":", 1)[1].strip()
+                    pairs = [
+                        f"{m.group(1)}:{m.group(2)}"
+                        for m in EVIDENCE_PAIR_RE.finditer(rest)
+                    ]
+                    if not pairs and current_log.get("round"):
+                        pairs = [
+                            f"{current_log['round']}:{pid}"
+                            for pid in re.findall(r"\bP\d+[A-Za-z0-9_-]*\b", rest)
+                        ]
+                    current_log["refused"] = pairs
                 else:
                     if ":" in body:
                         k, v = body.split(":", 1)
@@ -536,7 +549,11 @@ def parse_exploration(exploration_dir: Path) -> dict[str, Any]:
     side_passes = 0
     main_passes = 0
     caught_count = 0
+    refused_count = 0
     total_cost = 0.0
+    refused_keys: set[str] = {
+        k for rl in mem["run_logs"] for k in rl.get("refused", [])
+    }
     rendered_rounds = 0
 
     for rdir in round_dirs:
@@ -593,6 +610,7 @@ def parse_exploration(exploration_dir: Path) -> dict[str, Any]:
             trajs = [t for t in parsed_index["trajectories"] if t["pointer"] == pid]
 
             for t in trajs:
+                t["refused"] = key in refused_keys
                 total_trajectories += 1
                 if t["side"] == "PASS":
                     side_passes += 1
@@ -600,6 +618,8 @@ def parse_exploration(exploration_dir: Path) -> dict[str, Any]:
                     main_passes += 1
                 if t["caught"]:
                     caught_count += 1
+                if t["refused"]:
+                    refused_count += 1
                 total_cost += t["cost_usd"]
 
             p_entry = {
@@ -614,6 +634,7 @@ def parse_exploration(exploration_dir: Path) -> dict[str, Any]:
                 "summary_line": _first_meaningful_line(ptext or ""),
                 "chars": len(ptext) if ptext else 0,
                 "index_summary": parsed_index["pointer_summaries"].get(pid, ""),
+                "refused": key in refused_keys,
                 "trajectories": trajs,
                 "idea_ids": run_to_ideas.get(key, []),
                 "citations": citations_by_key.get(key, []),
@@ -688,6 +709,7 @@ def parse_exploration(exploration_dir: Path) -> dict[str, Any]:
             "side_passes": side_passes,
             "main_passes": main_passes,
             "caught_count": caught_count,
+            "refused_count": refused_count,
             "total_cost_usd": round(total_cost, 2),
         },
         "categories": mem["categories"],

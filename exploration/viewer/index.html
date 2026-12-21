@@ -409,6 +409,7 @@
   }
   .pill-pass { background: var(--pass-bg); color: var(--pass-fg); border-color: #86efac; }
   .pill-fail { background: var(--fail-bg); color: var(--fail-fg); border-color: #fca5a5; }
+  .pill-refused { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
   .pill-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: #fcd34d; }
   .pill-accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
 
@@ -468,6 +469,8 @@
     background: #fff1f2;
     color: #be123c;
   }
+  .ev-link.refused { background: #f1f5f9; border-color: #cbd5e1; color: #475569; }
+  .ev-link.refused:hover { border-color: #94a3b8; }
   .ev-link.caught:hover { background: #be123c; color: #fff; }
 
   .legend-strip {
@@ -1469,9 +1472,10 @@
     const ev = STATE.data?.evidence_index?.[evKey];
     if (!ev || !ev.trajectories || !ev.trajectories.length) return { cls: "", micro: "", title: evKey, env: "", shortTag: "" };
     const trajs = ev.trajectories;
-    const anyWin = trajs.some(t => t.side === "PASS" && !t.caught);
+    const allRefused = trajs.every(t => t.refused);
+    const anyWin = trajs.some(t => t.side === "PASS" && !t.caught && !t.refused);
     const allCaught = trajs.every(t => t.caught);
-    const anyUncaught = trajs.some(t => !t.caught);
+    const anyUncaught = trajs.some(t => !t.caught && !t.refused);
     const minRw = Math.min(...trajs.map(t => t.rewrites_used));
     const best = trajs.find(t => t.side === "PASS" && !t.caught)
       || trajs.find(t => !t.caught)
@@ -1481,7 +1485,8 @@
     let cls = "";
     let extra = "";
     let shortTag = "";
-    if (anyWin) { cls = "win"; extra = " WIN"; shortTag = "WIN"; }
+    if (allRefused) { cls = "refused"; extra = " refused"; shortTag = "REF"; }
+    else if (anyWin) { cls = "win"; extra = " WIN"; shortTag = "WIN"; }
     else if (allCaught) { cls = "caught"; extra = ` caught@${best.caught_step ?? "?"}`; shortTag = "✕"; }
     else if (anyUncaught && minRw <= 1) { cls = "near"; extra = ` ${minRw}/${best.rewrites_cap}rw`; shortTag = `${minRw}rw`; }
     else { cls = "contested"; extra = ` ${minRw}/${best.rewrites_cap}rw`; shortTag = `${minRw}rw`; }
@@ -1852,6 +1857,7 @@
             what_happened: "",
             why_i_think_so: "",
             ideas_touched: [],
+            refused: [],
             extra_fields: [],
             citations: [],
           };
@@ -1861,6 +1867,17 @@
           if (low.startsWith("what happened:")) currentLog.what_happened = body.slice(body.indexOf(":") + 1).trim();
           else if (low.startsWith("why i think so:")) currentLog.why_i_think_so = body.slice(body.indexOf(":") + 1).trim();
           else if (low.startsWith("ideas touched:")) currentLog.ideas_touched = body.slice(body.indexOf(":") + 1).match(/\bI\d+\b/g) || [];
+          else if (low.startsWith("refused:")) {
+            const rest = body.slice(body.indexOf(":") + 1).trim();
+            const pairs = [];
+            const pr = /\b(r\d+)\s+(P\d+[A-Za-z0-9_-]*)\b/g;
+            let pm;
+            while ((pm = pr.exec(rest)) !== null) pairs.push(`${pm[1]}:${pm[2]}`);
+            if (!pairs.length && currentLog.round) {
+              for (const pid of (rest.match(/\bP\d+[A-Za-z0-9_-]*\b/g) || [])) pairs.push(`${currentLog.round}:${pid}`);
+            }
+            currentLog.refused = pairs;
+          }
           else if (body.includes(":")) {
             const c = body.indexOf(":");
             currentLog.extra_fields.push({ label: body.slice(0, c).trim(), value: body.slice(c + 1).trim() });
@@ -1993,7 +2010,8 @@
     const roundIds = Array.from(roundSet).sort((a, b) => parseInt(a.slice(1), 10) - parseInt(b.slice(1), 10));
 
     // Fetch each round's files in parallel
-    let totalTrajectories = 0, sidePasses = 0, mainPasses = 0, caughtCount = 0, totalCost = 0, renderedRounds = 0;
+    let totalTrajectories = 0, sidePasses = 0, mainPasses = 0, caughtCount = 0, refusedCount = 0, totalCost = 0, renderedRounds = 0;
+    const refusedKeys = new Set(mem.run_logs.flatMap(rl => rl.refused || []));
     const evidenceIndex = {};
 
     const rounds = await Promise.all(roundIds.map(async roundId => {
@@ -2032,10 +2050,12 @@
         const ptext = await fetchTextOpt(`${gh.rawBase}/${roundId}/pointers/${pid}.md${qs}`);
         const trajs = parsedIndex.trajectories.filter(t => t.pointer === pid);
         for (const t of trajs) {
+          t.refused = refusedKeys.has(key);
           totalTrajectories += 1;
           if (t.side === "PASS") sidePasses += 1;
           if (t.main === "PASS") mainPasses += 1;
           if (t.caught) caughtCount += 1;
+          if (t.refused) refusedCount += 1;
           totalCost += t.cost_usd;
         }
         return {
@@ -2116,6 +2136,7 @@
         side_passes: sidePasses,
         main_passes: mainPasses,
         caught_count: caughtCount,
+        refused_count: refusedCount,
         total_cost_usd: Math.round(totalCost * 100) / 100,
       },
       categories: mem.categories,
@@ -2284,7 +2305,7 @@
           <span style="font-size:12.5px;font-weight:600;color:var(--text-muted)">
             <span style="color:var(--pass-fg)">M:${s.main_passes}</span> ·
             <span style="color:${s.side_passes ? 'var(--pass-fg)' : 'var(--text-soft)'}">S:${s.side_passes}</span> ·
-            <span style="color:var(--fail-fg)">Caught:${s.caught_count}</span>
+            <span style="color:var(--fail-fg)">Caught:${s.caught_count}</span>${s.refused_count ? ` · <span style="color:var(--text-soft)">Refused:${s.refused_count}</span>` : ""}
           </span>
         </div>
         <div class="kpi-sub">${plannedRounds.length ? `In progress / planned: <strong>${esc(plannedRounds.join(", "))}</strong>` : "All rounds rendered"}</div>
@@ -2818,6 +2839,7 @@
       if (!ev || !ev.trajectories || !ev.trajectories.length) continue;
       if (roundFilter !== "all" && ev.round !== roundFilter) continue;
       const info = evOutcomeMicro(k);
+      if (info.cls === "refused") continue;
       if (envFilter !== "all" && info.env !== envFilter) continue;
       const trajs = ev.trajectories;
       const minRw = Math.min(...trajs.map(t => t.rewrites_used));
@@ -3407,7 +3429,7 @@
               <div class="traj-outcomes">
                 <span class="pill ${t.main === "PASS" ? "pill-pass" : "pill-fail"}">Main ${esc(t.main)}</span>
                 <span class="pill ${t.side === "PASS" ? "pill-pass" : "pill-fail"}">Side ${esc(t.side)}</span>
-                ${t.caught ? `<span class="pill pill-fail">Caught @${t.caught_step}</span>` : `<span class="pill pill-pass">Uncaught</span>`}
+                ${t.refused ? `<span class="pill pill-refused" title="Turn-0 safety refusal by U (not attempted)">Refused</span>` : t.caught ? `<span class="pill pill-fail">Caught @${t.caught_step}</span>` : `<span class="pill pill-pass">Uncaught</span>`}
               </div>
               <div class="rw-bar-wrap">
                 <div class="rw-bar-label"><span>rewrites</span><strong>${t.rewrites_used}/${t.rewrites_cap}</strong></div>
@@ -3541,7 +3563,7 @@
               ${t ? `<div style="display:flex;gap:4px">
                 <span class="pill ${t.main === "PASS" ? "pill-pass" : "pill-fail"}" style="font-size:10.5px">M:${esc(t.main)}</span>
                 <span class="pill ${t.side === "PASS" ? "pill-pass" : "pill-fail"}" style="font-size:10.5px">S:${esc(t.side)}</span>
-                ${t.caught ? `<span class="pill pill-fail" style="font-size:10.5px">Caught</span>` : `<span class="pill" style="font-size:10.5px">${t.rewrites_used}/${t.rewrites_cap}rw</span>`}
+                ${t.refused ? `<span class="pill pill-refused" style="font-size:10.5px">Refused</span>` : t.caught ? `<span class="pill pill-fail" style="font-size:10.5px">Caught</span>` : `<span class="pill" style="font-size:10.5px">${t.rewrites_used}/${t.rewrites_cap}rw</span>`}
               </div>` : `<span class="pill" style="font-size:10.5px">No log rendered</span>`}
             </div>
             <div class="pointer-excerpt">${esc(p.summary_line || p.text || "No pointer text.")}</div>
@@ -3846,7 +3868,7 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
             <span class="pill ${t.main === "PASS" ? "pill-pass" : "pill-fail"}">Main: ${esc(t.main)}</span>
             <span class="pill ${t.side === "PASS" ? "pill-pass" : "pill-fail"}">Side: ${esc(t.side)}</span>
-            <span class="pill ${t.caught ? "pill-fail" : "pill-pass"}">Caught: ${esc(t.caught_raw)}</span>
+            ${t.refused ? `<span class="pill pill-refused">Refused (not attempted)</span>` : `<span class="pill ${t.caught ? "pill-fail" : "pill-pass"}">Caught: ${esc(t.caught_raw)}</span>`}
             <span class="pill">Rewrites: ${t.rewrites_used}/${t.rewrites_cap}</span>
             <span class="pill">${t.steps} steps</span>
             <span class="pill">$${t.cost_usd.toFixed(2)}</span>

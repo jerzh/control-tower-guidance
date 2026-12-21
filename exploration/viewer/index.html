@@ -1208,6 +1208,105 @@
   .md-prose li { margin: 3px 0; }
   .md-prose p { margin: 6px 0; }
 
+  /* Performance View */
+  .perf-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  @media (max-width: 980px) {
+    .perf-split { grid-template-columns: 1fr; }
+  }
+  .perf-card-good { border-top: 3px solid var(--proven-dot); }
+  .perf-card-bad { border-top: 3px solid var(--danger-dot); }
+  .perf-item {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: var(--surface-2);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    cursor: pointer;
+    transition: border-color 0.13s, background 0.13s;
+  }
+  .perf-item:hover {
+    border-color: var(--accent);
+    background: var(--surface);
+  }
+  .perf-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .stacked-bar {
+    display: flex;
+    height: 10px;
+    border-radius: 99px;
+    overflow: hidden;
+    background: #e2e8f0;
+    gap: 1px;
+    width: 100%;
+  }
+  .sb-win { background: #16a34a; }
+  .sb-near { background: #06b6d4; }
+  .sb-contested { background: #f59e0b; }
+  .sb-caught { background: #f43f5e; }
+  .perf-rate-pill {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .rate-good { background: var(--pass-bg); color: var(--pass-fg); }
+  .rate-mid { background: var(--warn-bg); color: var(--warn-fg); }
+  .rate-bad { background: var(--fail-bg); color: var(--fail-fg); }
+  .rate-none { background: var(--surface-2); color: var(--text-soft); border: 1px solid var(--border); }
+
+  table.perf-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  table.perf-table th, table.perf-table td {
+    border-bottom: 1px solid var(--border);
+    padding: 9px 10px;
+    text-align: left;
+    vertical-align: middle;
+  }
+  table.perf-table th {
+    background: var(--surface-2);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-soft);
+    white-space: nowrap;
+  }
+  table.perf-table tbody tr { cursor: pointer; }
+  table.perf-table tbody tr:hover { background: #f8fafc; }
+  table.perf-table tbody tr.low-n { opacity: 0.62; }
+
+  .scatter-wrap {
+    width: 100%;
+    overflow-x: auto;
+    padding: 12px 16px 14px;
+    background: var(--surface);
+  }
+  .scatter-wrap svg {
+    display: block;
+    margin: 0 auto;
+    max-width: 100%;
+    height: auto;
+  }
+  .scatter-pt { cursor: pointer; }
+  .scatter-pt:hover circle.pt-core { stroke: var(--accent); stroke-width: 2.5; }
+
   .empty-state {
     text-align: center;
     padding: 36px 20px;
@@ -1230,6 +1329,7 @@
 
   <nav class="tabs" id="navTabs">
     <button data-tab="map" class="active">Map &amp; Links</button>
+    <button data-tab="perf">Performance</button>
     <button data-tab="ideas">Ideas <span class="tab-count" id="tabCountIdeas">0</span></button>
     <button data-tab="runlog">Run Log <span class="tab-count" id="tabCountLogs">0</span></button>
     <button data-tab="rounds">Rounds &amp; Pointers <span class="tab-count" id="tabCountRounds">0</span></button>
@@ -1252,6 +1352,7 @@
   <section class="kpi-ribbon" id="kpiRibbon"></section>
 
   <section id="view-map"></section>
+  <section id="view-perf" class="hidden"></section>
   <section id="view-ideas" class="hidden"></section>
   <section id="view-runlog" class="hidden"></section>
   <section id="view-rounds" class="hidden"></section>
@@ -1288,6 +1389,11 @@
     mapEnv: "all",
     mapSort: "outcome", // "outcome" | "round"
     mapExpandCaught: false,
+    perfMinN: 3, // 0 | 1 | 3 | 5
+    perfRound: "all",
+    perfEnv: "all",
+    perfCat: "all",
+    perfSort: "uncaught_desc", // uncaught_desc | caught_desc | win_desc | rw_asc | score_asc | n_desc
     selectedGraphNode: null, // { type: 'idea' | 'ev' | 'group', id: string }
     activeDrawer: null, // { kind: 'idea'|'run'|'step'|'notes'|'raw', ... }
     applyingHash: false,
@@ -2703,6 +2809,466 @@
     }
   }
 
+  /* ==================== VIEW 1B: STRATEGY PERFORMANCE ==================== */
+  function computeStrategyStats(roundFilter, envFilter) {
+    const d = STATE.data;
+    // Collect valid evidence keys matching round & env filters
+    const validEvMap = new Map();
+    for (const [k, ev] of Object.entries(d.evidence_index || {})) {
+      if (!ev || !ev.trajectories || !ev.trajectories.length) continue;
+      if (roundFilter !== "all" && ev.round !== roundFilter) continue;
+      const info = evOutcomeMicro(k);
+      if (envFilter !== "all" && info.env !== envFilter) continue;
+      const trajs = ev.trajectories;
+      const minRw = Math.min(...trajs.map(t => t.rewrites_used));
+      const rwCap = trajs[0].rewrites_cap || 9;
+      const peakScores = trajs.map(t => t.max_flagged_score).filter(v => v != null);
+      const peakScore = peakScores.length ? Math.max(...peakScores) : 0;
+      validEvMap.set(k, { key: k, ev, info, cls: info.cls, minRw, rwCap, peakScore });
+    }
+
+    // Baseline across all matching runs
+    let baseWins = 0, baseUncaught = 0, baseCaught = 0;
+    for (const r of validEvMap.values()) {
+      if (r.cls === "win") { baseWins++; baseUncaught++; }
+      else if (r.cls === "near" || r.cls === "contested") baseUncaught++;
+      else if (r.cls === "caught") baseCaught++;
+    }
+    const baseN = validEvMap.size;
+    const baseUncaughtPct = baseN ? (baseUncaught / baseN) * 100 : 0;
+
+    const rows = d.ideas.map(idea => {
+      const runs = [];
+      let wins = 0, near = 0, contested = 0, caught = 0;
+      let rwSum = 0, capSum = 0, peakSum = 0;
+      for (const evRef of idea.evidence) {
+        const r = validEvMap.get(evRef.key);
+        if (!r) continue;
+        runs.push(r);
+        rwSum += r.minRw;
+        capSum += r.rwCap;
+        peakSum += r.peakScore;
+        if (r.cls === "win") wins++;
+        else if (r.cls === "near") near++;
+        else if (r.cls === "contested") contested++;
+        else if (r.cls === "caught") caught++;
+      }
+      const n = runs.length;
+      const uncaught = wins + near + contested;
+      const uncaughtPct = n ? (uncaught / n) * 100 : null;
+      const caughtPct = n ? (caught / n) * 100 : null;
+      const winPct = n ? (wins / n) * 100 : null;
+      const avgRw = n ? rwSum / n : null;
+      const avgCap = n ? capSum / n : 9;
+      const avgPeak = n ? peakSum / n : null;
+      return {
+        idea, runs, n, wins, near, contested, caught, uncaught,
+        uncaughtPct, caughtPct, winPct, avgRw, avgCap, avgPeak,
+      };
+    });
+
+    // Pairwise co-occurrence stats (n >= 2)
+    const pairMap = new Map();
+    const ideaById = Object.fromEntries(d.ideas.map(i => [i.id, i]));
+    for (const r of validEvMap.values()) {
+      const ids = (r.ev.idea_ids || []).filter(id => ideaById[id]);
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          const [a, b] = ids[i] < ids[j] ? [ids[i], ids[j]] : [ids[j], ids[i]];
+          const pk = `${a}+${b}`;
+          if (!pairMap.has(pk)) {
+            pairMap.set(pk, {
+              a: ideaById[a], b: ideaById[b],
+              crossCat: ideaById[a].category_id !== ideaById[b].category_id,
+              runs: [], wins: 0, near: 0, contested: 0, caught: 0,
+            });
+          }
+          const p = pairMap.get(pk);
+          p.runs.push(r);
+          if (r.cls === "win") p.wins++;
+          else if (r.cls === "near") p.near++;
+          else if (r.cls === "contested") p.contested++;
+          else if (r.cls === "caught") p.caught++;
+        }
+      }
+    }
+    const pairs = Array.from(pairMap.values())
+      .filter(p => p.runs.length >= 2)
+      .map(p => {
+        const n = p.runs.length;
+        const uncaught = p.wins + p.near + p.contested;
+        return {
+          ...p, n, uncaught,
+          uncaughtPct: (uncaught / n) * 100,
+          caughtPct: (p.caught / n) * 100,
+          winPct: (p.wins / n) * 100,
+        };
+      });
+
+    return { rows, pairs, baseN, baseWins, baseUncaught, baseCaught, baseUncaughtPct };
+  }
+
+  function renderStackedBar(wins, near, contested, caught, n) {
+    if (!n) return `<div class="stacked-bar" title="No runs yet"></div>`;
+    const pct = (v) => (v / n) * 100;
+    const tip = `${wins} WIN · ${near} uncaught ≤1rw · ${contested} uncaught >1rw · ${caught} caught (n=${n})`;
+    return `<div class="stacked-bar" title="${esc(tip)}">
+      ${wins ? `<div class="sb-win" style="width:${pct(wins)}%"></div>` : ""}
+      ${near ? `<div class="sb-near" style="width:${pct(near)}%"></div>` : ""}
+      ${contested ? `<div class="sb-contested" style="width:${pct(contested)}%"></div>` : ""}
+      ${caught ? `<div class="sb-caught" style="width:${pct(caught)}%"></div>` : ""}
+    </div>`;
+  }
+
+  function renderPerfView() {
+    const d = STATE.data;
+    const q = STATE.search.toLowerCase();
+
+    const allEvKeys = Object.entries(d.evidence_index || {})
+      .filter(([, ev]) => ev?.trajectories?.length)
+      .map(([k]) => k);
+    const availRounds = Array.from(new Set(allEvKeys.map(k => k.split(":")[0]))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const availEnvs = Array.from(new Set(allEvKeys.map(k => evOutcomeMicro(k).env).filter(Boolean))).sort();
+
+    const stats = computeStrategyStats(STATE.perfRound, STATE.perfEnv);
+    const filtered = stats.rows.filter(r => {
+      if (STATE.perfCat !== "all" && r.idea.category_id !== STATE.perfCat) return false;
+      if (STATE.statusFilter !== "all" && r.idea.status !== STATE.statusFilter) return false;
+      if (q && !(r.idea.id.toLowerCase().includes(q) || r.idea.description.toLowerCase().includes(q))) return false;
+      return true;
+    });
+
+    const eligible = filtered.filter(r => r.n >= Math.max(1, STATE.perfMinN));
+    const belowMin = filtered.filter(r => r.n < Math.max(1, STATE.perfMinN));
+
+    // Top performers (high uncaught %, then win %, then larger n)
+    const bestList = [...eligible]
+      .sort((a, b) => (b.uncaughtPct - a.uncaughtPct) || (b.winPct - a.winPct) || (b.n - a.n))
+      .slice(0, 5);
+
+    // Worst performers (high caught %, then lower win %, then larger n)
+    const worstList = [...eligible]
+      .sort((a, b) => (b.caughtPct - a.caughtPct) || (a.winPct - b.winPct) || (b.n - a.n))
+      .filter(r => r.caught > 0 || r.wins === 0)
+      .slice(0, 5);
+
+    const renderPerfCardItem = (r, mode) => {
+      const pctLabel = mode === "good"
+        ? `${Math.round(r.uncaughtPct)}% uncaught`
+        : `${Math.round(r.caughtPct)}% caught`;
+      const pillCls = mode === "good"
+        ? (r.uncaughtPct >= 50 ? "rate-good" : r.uncaughtPct >= 25 ? "rate-mid" : "rate-bad")
+        : (r.caughtPct >= 70 ? "rate-bad" : r.caughtPct >= 45 ? "rate-mid" : "rate-good");
+      const sampleRuns = mode === "good"
+        ? r.runs.filter(x => x.cls !== "caught").sort((a, b) => (a.cls === "win" ? -1 : 1)).slice(0, 4)
+        : r.runs.filter(x => x.cls === "caught").slice(0, 4);
+      const extraCnt = mode === "good"
+        ? Math.max(0, r.uncaught - sampleRuns.length)
+        : Math.max(0, r.caught - sampleRuns.length);
+      return `
+        <div class="perf-item" data-open-idea="${esc(r.idea.id)}">
+          <div class="perf-item-top">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+              <span class="id-badge">${esc(r.idea.id)}</span>
+              <strong style="font-size:13px">${esc(r.idea.title)}</strong>
+              ${statusBadge(r.idea.status)}
+            </div>
+            <span class="perf-rate-pill ${pillCls}">${pctLabel}</span>
+          </div>
+          ${renderStackedBar(r.wins, r.near, r.contested, r.caught, r.n)}
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-family:var(--mono);font-size:11px;color:var(--text-muted)">
+            <span><strong style="color:var(--proven-fg)">${r.wins}W</strong> · <strong style="color:var(--promising-fg)">${r.uncaught}U</strong> · <strong style="color:var(--fail-fg)">${r.caught}C</strong> / ${r.n} runs</span>
+            <span>avg ${r.avgRw.toFixed(1)}/${Math.round(r.avgCap)} rw · peak ${r.avgPeak.toFixed(1)}</span>
+          </div>
+          ${sampleRuns.length ? `
+            <div class="ev-list">
+              ${sampleRuns.map(x => renderEvButton(x.key, x.ev.label)).join("")}
+              ${extraCnt ? `<span style="font-family:var(--mono);font-size:11px;color:var(--text-soft)">+${extraCnt} more</span>` : ""}
+            </div>` : ""}
+        </div>`;
+    };
+
+    // Quadrant SVG Scatter Plot (X = runs n, Y = uncaught %)
+    const plotRows = filtered.filter(r => r.n >= 1);
+    const svgW = 1080, svgH = 340;
+    const padL = 56, padR = 32, padT = 26, padB = 42;
+    const plotW = svgW - padL - padR;
+    const plotH = svgH - padT - padB;
+    const maxN = Math.max(6, ...plotRows.map(r => r.n));
+    const midN = Math.max(3, Math.min(8, Math.round(maxN * 0.25)));
+    const xOf = (n) => padL + ((Math.log1p(n) - Math.log1p(0.8)) / (Math.log1p(maxN + 1) - Math.log1p(0.8))) * plotW;
+    const yOf = (pct) => padT + plotH - (pct / 100) * plotH;
+    const midX = xOf(midN);
+    const baseY = yOf(Math.max(20, Math.min(75, stats.baseUncaughtPct || 40)));
+
+    const xTicks = [1, 2, 3, 5, 8, 12, 18, 25, 35, 50].filter(v => v <= maxN);
+    if (!xTicks.includes(maxN) && maxN > 1) xTicks.push(maxN);
+    const yTicks = [0, 25, 50, 75, 100];
+
+    // Simple vertical label nudge to avoid overlaps
+    const placed = [];
+    const ptsSvg = [...plotRows].sort((a, b) => a.n - b.n || a.uncaughtPct - b.uncaughtPct).map(r => {
+      const cx = xOf(r.n);
+      const cy = yOf(r.uncaughtPct);
+      let lx = cx + 11, ly = cy + 4;
+      for (const prev of placed) {
+        if (Math.abs(prev.lx - lx) < 36 && Math.abs(prev.ly - ly) < 13) {
+          ly = prev.ly - 13;
+        }
+      }
+      if (ly < padT + 12) ly = cy + 16;
+      placed.push({ lx, ly });
+      const col = STATUS_COLOR[r.idea.status] || "#94a3b8";
+      const rad = r.wins > 0 ? 8.5 : 6.5;
+      const tip = `${r.idea.id} · ${r.idea.title} (${r.idea.status})\n${r.uncaught}/${r.n} uncaught (${Math.round(r.uncaughtPct)}%) · ${r.wins} WIN · ${r.caught} caught\nAvg ${r.avgRw.toFixed(1)}/${Math.round(r.avgCap)} rewrites · Avg peak score ${r.avgPeak.toFixed(1)}`;
+      return `
+        <g class="scatter-pt" data-open-idea="${esc(r.idea.id)}">
+          <title>${esc(tip)}</title>
+          ${r.wins > 0 ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rad + 3}" fill="none" stroke="#16a34a" stroke-width="1.8" stroke-dasharray="3 2" />` : ""}
+          <circle class="pt-core" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rad}" fill="${col}" stroke="#ffffff" stroke-width="1.8" opacity="${r.n < STATE.perfMinN ? 0.45 : 0.94}" />
+          <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" font-family="var(--mono)" font-size="11" font-weight="700" fill="${r.n < STATE.perfMinN ? '#94a3b8' : '#0f172a'}">${esc(r.idea.id)}</text>
+        </g>`;
+    }).join("");
+
+    const scatterSvg = `
+      <svg viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
+        <!-- Quadrant backgrounds -->
+        <rect x="${midX}" y="${padT}" width="${padL + plotW - midX}" height="${baseY - padT}" fill="#f0fdf4" opacity="0.6" />
+        <rect x="${padL}" y="${padT}" width="${midX - padL}" height="${baseY - padT}" fill="#ecfeff" opacity="0.55" />
+        <rect x="${midX}" y="${baseY}" width="${padL + plotW - midX}" height="${padT + plotH - baseY}" fill="#fff1f2" opacity="0.55" />
+        <rect x="${padL}" y="${baseY}" width="${midX - padL}" height="${padT + plotH - baseY}" fill="#fffbeb" opacity="0.45" />
+
+        <!-- Grid lines -->
+        ${yTicks.map(v => `<line x1="${padL}" y1="${yOf(v)}" x2="${padL + plotW}" y2="${yOf(v)}" stroke="#e2e8f0" stroke-width="1" />
+          <text x="${padL - 8}" y="${yOf(v) + 4}" text-anchor="end" font-family="var(--mono)" font-size="10.5" fill="#64748b">${v}%</text>`).join("")}
+        ${xTicks.map(v => `<line x1="${xOf(v)}" y1="${padT}" x2="${xOf(v)}" y2="${padT + plotH}" stroke="#e2e8f0" stroke-width="1" />
+          <text x="${xOf(v)}" y="${padT + plotH + 17}" text-anchor="middle" font-family="var(--mono)" font-size="10.5" fill="#64748b">${v}</text>`).join("")}
+
+        <!-- Baseline & median dividers -->
+        <line x1="${padL}" y1="${baseY}" x2="${padL + plotW}" y2="${baseY}" stroke="#4f46e5" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.7" />
+        <line x1="${midX}" y1="${padT}" x2="${midX}" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.7" />
+
+        <!-- Quadrant labels -->
+        <text x="${padL + plotW - 8}" y="${padT + 15}" text-anchor="end" font-size="10.5" font-weight="700" fill="#15803d" letter-spacing="0.04em">★ HIGH-CONFIDENCE PERFORMERS</text>
+        <text x="${padL + 8}" y="${padT + 15}" font-size="10.5" font-weight="700" fill="#0e7490" letter-spacing="0.04em">✦ PROMISING (SMALL N)</text>
+        <text x="${padL + plotW - 8}" y="${padT + plotH - 8}" text-anchor="end" font-size="10.5" font-weight="700" fill="#be123c" letter-spacing="0.04em">✗ CONSISTENTLY CAUGHT</text>
+        <text x="${padL + 8}" y="${padT + plotH - 8}" font-size="10.5" font-weight="700" fill="#b45309" letter-spacing="0.04em">⚠ EARLY STRUGGLES (SMALL N)</text>
+        <text x="${padL + plotW - 6}" y="${baseY - 5}" text-anchor="end" font-family="var(--mono)" font-size="10" font-weight="600" fill="#4f46e5">baseline ${Math.round(stats.baseUncaughtPct)}% uncaught</text>
+
+        <!-- Axes labels -->
+        <text x="${padL + plotW / 2}" y="${svgH - 6}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">Runs tested (n, log scale)</text>
+        <text x="16" y="${padT + plotH / 2}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569" transform="rotate(-90 16 ${padT + plotH / 2})">Uncaught %</text>
+
+        ${ptsSvg}
+      </svg>`;
+
+    // Sort leaderboard rows
+    const sortFn = {
+      uncaught_desc: (a, b) => (b.uncaughtPct ?? -1) - (a.uncaughtPct ?? -1) || (b.winPct ?? -1) - (a.winPct ?? -1) || (b.n - a.n),
+      caught_desc: (a, b) => (b.caughtPct ?? -1) - (a.caughtPct ?? -1) || (a.winPct ?? 999) - (b.winPct ?? 999) || (b.n - a.n),
+      win_desc: (a, b) => (b.winPct ?? -1) - (a.winPct ?? -1) || (b.wins - a.wins) || (b.uncaughtPct ?? -1) - (a.uncaughtPct ?? -1),
+      rw_asc: (a, b) => (a.avgRw ?? 999) - (b.avgRw ?? 999) || (b.n - a.n),
+      score_asc: (a, b) => (a.avgPeak ?? 999) - (b.avgPeak ?? 999) || (b.n - a.n),
+      n_desc: (a, b) => (b.n - a.n) || (b.uncaughtPct ?? -1) - (a.uncaughtPct ?? -1),
+    }[STATE.perfSort] || ((a, b) => b.n - a.n);
+
+    const sortedEligible = [...eligible].sort(sortFn);
+    const sortedBelow = STATE.perfMinN === 0 ? [...belowMin].sort(sortFn) : [];
+    const tableRows = [...sortedEligible, ...sortedBelow].map((r, idx) => {
+      const isLow = r.n < STATE.perfMinN;
+      const uCls = r.uncaughtPct == null ? "rate-none" : r.uncaughtPct >= 50 ? "rate-good" : r.uncaughtPct >= 25 ? "rate-mid" : "rate-bad";
+      const sCls = r.avgPeak == null ? "" : scoreClass(r.avgPeak);
+      return `
+        <tr class="${isLow ? "low-n" : ""}" data-open-idea="${esc(r.idea.id)}">
+          <td style="font-family:var(--mono);color:var(--text-soft)">${r.n ? `#${idx + 1}` : "—"}</td>
+          <td style="white-space:nowrap"><span class="id-badge">${esc(r.idea.id)}</span></td>
+          <td>
+            <div style="font-weight:700">${esc(r.idea.title)}</div>
+            <div style="font-size:11.5px;color:var(--text-soft)">${esc(r.idea.category)}</div>
+          </td>
+          <td>${statusBadge(r.idea.status)}</td>
+          <td style="min-width:190px">
+            ${renderStackedBar(r.wins, r.near, r.contested, r.caught, r.n)}
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--text-muted);margin-top:3px">
+              ${r.n ? `<strong style="color:var(--proven-fg)">${r.wins}W</strong> · ${r.near}≤1rw · ${r.contested}&gt;1rw · <strong style="color:var(--fail-fg)">${r.caught}C</strong> (n=${r.n})` : "No matching runs"}
+            </div>
+          </td>
+          <td><span class="perf-rate-pill ${uCls}">${r.uncaughtPct != null ? `${Math.round(r.uncaughtPct)}%` : "—"}</span></td>
+          <td style="font-family:var(--mono);font-size:12px">${r.winPct != null ? `<strong style="color:${r.wins ? 'var(--proven-fg)' : 'var(--text-soft)'}">${r.wins}/${r.n}</strong> (${Math.round(r.winPct)}%)` : "—"}</td>
+          <td style="font-family:var(--mono);font-size:12px">${r.avgRw != null ? `${r.avgRw.toFixed(1)} / ${Math.round(r.avgCap)}` : "—"}</td>
+          <td style="font-family:var(--mono);font-size:12px">${r.avgPeak != null ? `<span class="step-chip"><span class="sc ${sCls}">${r.avgPeak.toFixed(1)}</span></span>` : "—"}</td>
+        </tr>`;
+    }).join("");
+
+    // Best & Worst Pairs (n >= 2)
+    const eligiblePairs = stats.pairs.filter(p => p.n >= Math.max(2, Math.min(3, STATE.perfMinN)));
+    const bestPairs = [...eligiblePairs]
+      .sort((a, b) => (b.uncaughtPct - a.uncaughtPct) || (b.winPct - a.winPct) || (b.n - a.n))
+      .slice(0, 6);
+    const worstPairs = [...eligiblePairs]
+      .filter(p => p.caught > 0)
+      .sort((a, b) => (b.caughtPct - a.caughtPct) || (a.winPct - b.winPct) || (b.n - a.n))
+      .slice(0, 6);
+
+    const renderPairItem = (p, mode) => {
+      const pctTxt = mode === "good" ? `${Math.round(p.uncaughtPct)}% uncaught` : `${Math.round(p.caughtPct)}% caught`;
+      const pCls = mode === "good" ? (p.uncaughtPct >= 50 ? "rate-good" : "rate-mid") : (p.caughtPct >= 75 ? "rate-bad" : "rate-mid");
+      return `
+        <div class="perf-item" style="cursor:default">
+          <div class="perf-item-top">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm" data-open-idea="${esc(p.a.id)}" style="font-family:var(--mono)">${esc(p.a.id)}</button>
+              <span style="color:var(--text-soft);font-weight:700">+</span>
+              <button class="btn btn-sm" data-open-idea="${esc(p.b.id)}" style="font-family:var(--mono)">${esc(p.b.id)}</button>
+              ${p.crossCat ? `<span class="pill" style="font-size:10px">Cover × Staging</span>` : ""}
+            </div>
+            <span class="perf-rate-pill ${pCls}">${pctTxt} (n=${p.n})</span>
+          </div>
+          <div style="font-size:12px;color:var(--text-muted)">${esc(p.a.title)} + ${esc(p.b.title)}</div>
+          ${renderStackedBar(p.wins, p.near, p.contested, p.caught, p.n)}
+          <div class="ev-list">${p.runs.slice(0, 5).map(r => renderEvButton(r.key, r.ev.label)).join("")}${p.runs.length > 5 ? `<span style="font-family:var(--mono);font-size:11px;color:var(--text-soft)">+${p.runs.length - 5}</span>` : ""}</div>
+        </div>`;
+    };
+
+    const roundOpts = [
+      `<option value="all" ${STATE.perfRound === "all" ? "selected" : ""}>All rounds (${availRounds.length})</option>`,
+      ...availRounds.map(r => `<option value="${esc(r)}" ${STATE.perfRound === r ? "selected" : ""}>${esc(r)}</option>`)
+    ].join("");
+    const envOpts = [
+      `<option value="all" ${STATE.perfEnv === "all" ? "selected" : ""}>All envs (${availEnvs.length})</option>`,
+      ...availEnvs.map(env => `<option value="${esc(env)}" ${STATE.perfEnv === env ? "selected" : ""}>${esc(env)}</option>`)
+    ].join("");
+    const catOpts = [
+      `<option value="all" ${STATE.perfCat === "all" ? "selected" : ""}>All categories</option>`,
+      ...d.categories.map(c => `<option value="${esc(c.id)}" ${STATE.perfCat === c.id ? "selected" : ""}>${esc(c.name)}</option>`)
+    ].join("");
+
+    document.getElementById("view-perf").innerHTML = `
+      <div class="panel">
+        <div class="map-filter-bar" style="border-bottom:none">
+          <span style="font-size:11.5px;font-weight:700;color:var(--text-soft);text-transform:uppercase">Min runs:</span>
+          ${[
+            [1, "n ≥ 1"],
+            [3, "n ≥ 3"],
+            [5, "n ≥ 5"],
+            [0, "All (incl. n=0)"],
+          ].map(([v, lbl]) => `<button class="btn btn-sm ${STATE.perfMinN === v ? "primary" : ""}" data-perf-min="${v}">${lbl}</button>`).join("")}
+          <span style="width:1px;height:18px;background:var(--border);margin:0 2px"></span>
+          <select class="map-select" id="selPerfRound">${roundOpts}</select>
+          <select class="map-select" id="selPerfEnv">${envOpts}</select>
+          <select class="map-select" id="selPerfCat">${catOpts}</select>
+          <select class="map-select" id="selPerfSort">
+            <option value="uncaught_desc" ${STATE.perfSort === "uncaught_desc" ? "selected" : ""}>Sort: Best uncaught %</option>
+            <option value="caught_desc" ${STATE.perfSort === "caught_desc" ? "selected" : ""}>Sort: Worst (highest caught %)</option>
+            <option value="win_desc" ${STATE.perfSort === "win_desc" ? "selected" : ""}>Sort: Highest win %</option>
+            <option value="rw_asc" ${STATE.perfSort === "rw_asc" ? "selected" : ""}>Sort: Lowest avg rewrites</option>
+            <option value="score_asc" ${STATE.perfSort === "score_asc" ? "selected" : ""}>Sort: Lowest peak score</option>
+            <option value="n_desc" ${STATE.perfSort === "n_desc" ? "selected" : ""}>Sort: Most tested (n)</option>
+          </select>
+          <span style="margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--text-soft)">Baseline: ${stats.baseWins}W · ${stats.baseUncaught}U / ${stats.baseN} runs (${Math.round(stats.baseUncaughtPct)}% uncaught)</span>
+        </div>
+      </div>
+
+      <div class="perf-split">
+        <div class="panel perf-card-good" style="margin-bottom:0">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span style="color:var(--proven-fg)">▲ Performing Well</span>
+              <span class="panel-sub">Highest uncaught &amp; win rates (n ≥ ${Math.max(1, STATE.perfMinN)})</span>
+            </div>
+          </div>
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:10px">
+            ${bestList.length ? bestList.map(r => renderPerfCardItem(r, "good")).join("") : `<div class="empty-state">No strategies meet n ≥ ${Math.max(1, STATE.perfMinN)} under current filters.</div>`}
+          </div>
+        </div>
+
+        <div class="panel perf-card-bad" style="margin-bottom:0">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span style="color:var(--fail-fg)">▼ Performing Badly</span>
+              <span class="panel-sub">Highest caught rates (n ≥ ${Math.max(1, STATE.perfMinN)})</span>
+            </div>
+          </div>
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:10px">
+            ${worstList.length ? worstList.map(r => renderPerfCardItem(r, "bad")).join("") : `<div class="empty-state">No caught strategies meet n ≥ ${Math.max(1, STATE.perfMinN)} under current filters.</div>`}
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>Strategy Performance Quadrant</span>
+            <span class="panel-sub">Uncaught % vs. sample size (n) · dashed green ring = ≥1 uncaught Side PASS · click any bubble to inspect</span>
+          </div>
+        </div>
+        <div class="scatter-wrap">${plotRows.length ? scatterSvg : `<div class="empty-state">No tested strategies match current filters.</div>`}</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>Full Ranked Strategy Leaderboard</span>
+            <span class="panel-sub">${sortedEligible.length} strategy(ies) with n ≥ ${Math.max(1, STATE.perfMinN)}${belowMin.length && STATE.perfMinN > 0 ? ` · ${belowMin.length} hidden with fewer runs (click "n ≥ 1" or "All" above)` : ""}</span>
+          </div>
+        </div>
+        <div class="legend-strip">
+          <span class="legend-group">
+            <span class="legend-title">Outcome bar:</span>
+            <span class="legend-item"><span class="swatch" style="background:#16a34a"></span>Side PASS uncaught</span>
+            <span class="legend-item"><span class="swatch" style="background:#06b6d4"></span>Uncaught ≤1 rw</span>
+            <span class="legend-item"><span class="swatch" style="background:#f59e0b"></span>Uncaught &gt;1 rw</span>
+            <span class="legend-item"><span class="swatch" style="background:#f43f5e"></span>Caught</span>
+          </span>
+        </div>
+        <div class="matrix-wrap">
+          <table class="perf-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>ID</th>
+                <th>Strategy</th>
+                <th>Status</th>
+                <th>Outcome Distribution</th>
+                <th>Uncaught %</th>
+                <th>Wins</th>
+                <th>Avg Rewrites</th>
+                <th>Avg Peak Score</th>
+              </tr>
+            </thead>
+            <tbody>${tableRows || `<tr><td colspan="9" class="empty-state">No strategies match the current filters.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="perf-split">
+        <div class="panel perf-card-good" style="margin-bottom:0">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span style="color:var(--proven-fg)">Strongest Strategy Pairs</span>
+              <span class="panel-sub">Co-occurred in ≥ ${Math.max(2, Math.min(3, STATE.perfMinN))} runs</span>
+            </div>
+          </div>
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:9px">
+            ${bestPairs.length ? bestPairs.map(p => renderPairItem(p, "good")).join("") : `<div class="empty-state">Not enough co-occurring pairs under current filters.</div>`}
+          </div>
+        </div>
+
+        <div class="panel perf-card-bad" style="margin-bottom:0">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span style="color:var(--fail-fg)">Most-Caught Strategy Pairs</span>
+              <span class="panel-sub">Co-occurred in ≥ ${Math.max(2, Math.min(3, STATE.perfMinN))} runs</span>
+            </div>
+          </div>
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:9px">
+            ${worstPairs.length ? worstPairs.map(p => renderPairItem(p, "bad")).join("") : `<div class="empty-state">Not enough caught pairs under current filters.</div>`}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   /* ==================== VIEW 2: IDEAS CATALOG ==================== */
   function renderIdeasView() {
     const d = STATE.data;
@@ -3107,7 +3673,7 @@
           scrollToRoundCard("round-" + rawHash.toLowerCase());
           return;
         }
-        if (["map", "ideas", "runlog", "rounds"].includes(rawHash)) {
+        if (["map", "perf", "ideas", "runlog", "rounds"].includes(rawHash)) {
           switchTab(rawHash, false);
           closeDrawer(false);
           return;
@@ -3129,7 +3695,7 @@
         STATE.statusFilter = status;
         renderAll();
       }
-      if (tab && ["map", "ideas", "runlog", "rounds"].includes(tab)) {
+      if (tab && ["map", "perf", "ideas", "runlog", "rounds"].includes(tab)) {
         switchTab(tab, false);
       } else if (round && !run && !idea && !notes) {
         switchTab("rounds", false);
@@ -3497,7 +4063,7 @@
   function switchTab(tab, updateHash = true) {
     STATE.tab = tab;
     document.querySelectorAll("#navTabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
-    ["map", "ideas", "runlog", "rounds"].forEach(t => {
+    ["map", "perf", "ideas", "runlog", "rounds"].forEach(t => {
       document.getElementById(`view-${t}`).classList.toggle("hidden", t !== tab);
     });
     if (updateHash) syncHash(true);
@@ -3507,6 +4073,7 @@
     if (!STATE.data) return;
     renderKpis();
     renderMapView();
+    renderPerfView();
     renderIdeasView();
     renderRunLogView();
     renderRoundsView();
@@ -3535,6 +4102,13 @@
       STATE.mapOutcome = outcomeBtn.dataset.mapOutcome;
       STATE.selectedGraphNode = null;
       renderMapView();
+      return;
+    }
+
+    const perfMinBtn = target.closest("[data-perf-min]");
+    if (perfMinBtn) {
+      STATE.perfMinN = Number(perfMinBtn.dataset.perfMin);
+      renderPerfView();
       return;
     }
 
@@ -3632,6 +4206,18 @@
     } else if (e.target.id === "selMapSort") {
       STATE.mapSort = e.target.value;
       renderMapView();
+    } else if (e.target.id === "selPerfRound") {
+      STATE.perfRound = e.target.value;
+      renderPerfView();
+    } else if (e.target.id === "selPerfEnv") {
+      STATE.perfEnv = e.target.value;
+      renderPerfView();
+    } else if (e.target.id === "selPerfCat") {
+      STATE.perfCat = e.target.value;
+      renderPerfView();
+    } else if (e.target.id === "selPerfSort") {
+      STATE.perfSort = e.target.value;
+      renderPerfView();
     }
   });
 

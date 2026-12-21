@@ -20,7 +20,7 @@ Append a URL `#hash` (or click any **🔗 Link** button inside a drawer, round, 
 - Specific step: `#run=r01/P01&step=123`
 - Specific idea: `#idea=I14` (or shorthand `#I14`)
 - Round notes: `#notes=r01`
-- Specific tab / filter / round: `#tab=ideas&status=pre-ctg`, `#tab=runlog&round=r01`, `#tab=rounds&round=r02`
+- Specific tab / filter / round: `#perf`, `#tab=ideas&status=pre-ctg`, `#tab=runlog&round=r01`, `#tab=rounds&round=r02`
 - Raw `memory.md` line: `#raw=36`
 
 ## Live Localhost Mode (Full Step Forensics)

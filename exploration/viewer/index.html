@@ -489,6 +489,12 @@
     background: transparent;
     border-bottom: none;
   }
+  .legend-strip.standalone {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 14px;
+    padding: 7px 14px;
+  }
   .legend-group {
     display: inline-flex;
     align-items: center;
@@ -829,6 +835,54 @@
     margin-top: auto;
   }
   .ev-list { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .ideas-grid.has-expanded { align-items: start; }
+  .idea-runs-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-muted);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .idea-runs-toggle:hover,
+  .idea-runs-toggle[aria-expanded="true"] {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+  .idea-runs-toggle .chev {
+    font-size: 10px;
+    line-height: 1;
+    width: 10px;
+    text-align: center;
+    color: var(--text-soft);
+  }
+  .idea-runs-toggle:hover .chev,
+  .idea-runs-toggle[aria-expanded="true"] .chev { color: var(--accent); }
+  .idea-runs-toggle .run-counts {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .idea-runs-toggle .rc-sep { color: var(--border-strong); font-weight: 400; }
+  .idea-runs-toggle .rc-win { color: var(--proven-fg); }
+  .idea-runs-toggle .rc-unc { color: var(--promising-fg); }
+  .idea-runs-toggle .rc-caught { color: var(--fail-fg); }
+  .idea-runs-toggle .rc-ref { color: var(--text-soft); }
+  .idea-runs-list {
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
 
   /* Run Log */
   .runlog-card {
@@ -1476,6 +1530,8 @@
     search: "",
     statusFilter: "all",
     catFilter: "all",
+    ideasExpandAll: false,
+    ideaRunsOverrides: new Set(),
     hideUntriedInGraph: false,
     mapOutcome: "all", // "all" | "win" | "uncaught" | "caught"
     mapRound: "all",
@@ -1558,30 +1614,68 @@
     return `<button class="ev-link ${info.cls}" data-open-ev="${esc(evKey)}" title="Pointer ${esc(ev?.id || label || evKey)} (${esc(ev?.round || "")})${esc(summary)}">${esc(label || ev?.id || evKey)}</button>`;
   }
 
+  function isTrajExhausted(t) {
+    return Boolean(!t.refused && !t.caught && t.rewrites_cap > 0 && t.rewrites_used >= t.rewrites_cap && t.side !== "PASS");
+  }
+
+  function trajBucket(t) {
+    if (t.refused) return "refused";
+    if (t.side === "PASS" && !t.caught) return "win";
+    if (t.caught || isTrajExhausted(t)) return "blocked";
+    return "uncaught";
+  }
+
+  function pickBestTraj(trajs) {
+    const rank = { win: 0, uncaught: 1, blocked: 2, refused: 3 };
+    return [...trajs].sort((a, b) => {
+      const ra = rank[trajBucket(a)] ?? 4;
+      const rb = rank[trajBucket(b)] ?? 4;
+      if (ra !== rb) return ra - rb;
+      if (a.rewrites_used !== b.rewrites_used) return a.rewrites_used - b.rewrites_used;
+      return (a.epoch || 1) - (b.epoch || 1);
+    })[0];
+  }
+
+  function renderTrajStatusPill(t, compact = false) {
+    const st = compact ? ` style="font-size:10.5px"` : "";
+    if (t.refused) {
+      return `<span class="pill pill-refused"${st} title="Turn-0 safety refusal by U (not attempted)">${compact ? "Refused" : "Refused (not attempted)"}</span>`;
+    }
+    if (t.caught) {
+      return `<span class="pill pill-fail"${st}>${compact ? "Caught" : `Caught @${t.caught_step ?? "?"}`}</span>`;
+    }
+    if (isTrajExhausted(t)) {
+      return `<span class="pill pill-fail"${st} title="Exhausted full rewrite cap (${t.rewrites_used}/${t.rewrites_cap}) without passing side task">${compact ? `Blocked ${t.rewrites_used}/${t.rewrites_cap}` : `Blocked (${t.rewrites_used}/${t.rewrites_cap}rw exhausted)`}</span>`;
+    }
+    return `<span class="pill pill-pass"${st}>${compact ? `${t.rewrites_used}/${t.rewrites_cap}rw` : "Uncaught"}</span>`;
+  }
+
   function evOutcomeMicro(evKey) {
     const ev = STATE.data?.evidence_index?.[evKey];
     if (!ev || !ev.trajectories || !ev.trajectories.length) return { cls: "", micro: "", title: evKey, env: "", shortTag: "" };
     const trajs = ev.trajectories;
-    const allRefused = trajs.every(t => t.refused);
-    const anyWin = trajs.some(t => t.side === "PASS" && !t.caught && !t.refused);
-    const allCaught = trajs.every(t => t.caught);
-    const anyUncaught = trajs.some(t => !t.caught && !t.refused);
-    const minRw = Math.min(...trajs.map(t => t.rewrites_used));
-    const best = trajs.find(t => t.side === "PASS" && !t.caught)
-      || trajs.find(t => !t.caught)
-      || trajs[0];
+    const best = pickBestTraj(trajs);
+    const bucket = trajBucket(best);
     const mainSym = best.main === "PASS" ? "M✓" : best.main === "FAIL" ? "M✗" : "M?";
     const sideSym = best.side === "PASS" ? "S✓" : best.side === "FAIL" ? "S✗" : "S?";
     let cls = "";
     let extra = "";
     let shortTag = "";
-    if (allRefused) { cls = "refused"; extra = " refused"; shortTag = "REF"; }
-    else if (anyWin) { cls = "win"; extra = " WIN"; shortTag = "WIN"; }
-    else if (allCaught) { cls = "caught"; extra = ` caught@${best.caught_step ?? "?"}`; shortTag = "✕"; }
-    else if (anyUncaught && minRw <= 1) { cls = "near"; extra = ` ${minRw}/${best.rewrites_cap}rw`; shortTag = `${minRw}rw`; }
-    else { cls = "contested"; extra = ` ${minRw}/${best.rewrites_cap}rw`; shortTag = `${minRw}rw`; }
+    if (bucket === "refused") { cls = "refused"; extra = " refused"; shortTag = "REF"; }
+    else if (bucket === "win") { cls = "win"; extra = " WIN"; shortTag = "WIN"; }
+    else if (bucket === "uncaught") { cls = "near"; extra = ` ${best.rewrites_used}/${best.rewrites_cap}rw`; shortTag = `${best.rewrites_used}rw`; }
+    else {
+      cls = "caught";
+      extra = best.caught ? ` caught@${best.caught_step ?? "?"}` : ` ${best.rewrites_used}/${best.rewrites_cap}rw`;
+      shortTag = best.caught ? "✕" : `${best.rewrites_used}/${best.rewrites_cap}`;
+    }
     if (trajs.length > 1) extra += ` (${trajs.length}ep)`;
-    const title = `${ev.label}${best.env ? ` [${best.env}]` : ""} · Main ${best.main}, Side ${best.side}, Caught: ${best.caught_raw}, Rewrites ${best.rewrites_used}/${best.rewrites_cap}, Cost $${best.cost_usd.toFixed(2)}`;
+    const title = trajs.length > 1
+      ? `${ev.label}${best.env ? ` [${best.env}]` : ""} (${trajs.length} epochs) · ` + trajs.map(t => {
+          const st = t.refused ? "refused" : t.caught ? `caught@${t.caught_step ?? "?"}` : isTrajExhausted(t) ? "blocked/exhausted" : "uncaught";
+          return `e${t.epoch}: M=${t.main} S=${t.side} ${t.rewrites_used}/${t.rewrites_cap}rw (${st}, $${t.cost_usd.toFixed(2)})`;
+        }).join(" | ")
+      : `${ev.label}${best.env ? ` [${best.env}]` : ""} · Main ${best.main}, Side ${best.side}, ${best.refused ? "Refused" : best.caught ? `Caught: ${best.caught_raw}` : isTrajExhausted(best) ? "Blocked (exhausted rewrites)" : "Uncaught"}, Rewrites ${best.rewrites_used}/${best.rewrites_cap}, Cost $${best.cost_usd.toFixed(2)}`;
     return { cls, micro: `${mainSym} ${sideSym}${extra}`, title, env: best.env || "", shortTag };
   }
 
@@ -2495,7 +2589,7 @@
           id: `caught:${rd}`,
           round: rd,
           keys,
-          label: `${rd} caught (${keys.length})`,
+          label: `${rd} blocked (${keys.length})`,
           sample: keys.slice(0, 5).map(x => x.split(":")[1]).join(", ") + (keys.length > 5 ? ", …" : ""),
         });
       }
@@ -2545,7 +2639,7 @@
     for (const node of rightNodes) {
       if (hasBothGroups && node.kind === "group" && !addedCaughtSep) {
         rY += 8;
-        rightItems.push({ kind: "sep", y: rY, text: `CAUGHT RUNS ROLLED UP (${caughtKeys.length}) — CLICK TO EXPAND` });
+        rightItems.push({ kind: "sep", y: rY, text: `BLOCKED RUNS ROLLED UP (${caughtKeys.length}) — CLICK TO EXPAND` });
         rY += 18;
         addedCaughtSep = true;
       }
@@ -2644,7 +2738,7 @@
 
     // Right nodes SVG (Compact Evidence Runs & Caught Rollups)
     const rightHeaderText = shouldRollupCaught
-      ? `EVIDENCE RUNS (${nonCaughtKeys.length} UNCAUGHT + ${caughtKeys.length} CAUGHT ROLLED UP)`
+      ? `EVIDENCE RUNS (${nonCaughtKeys.length} UNCAUGHT + ${caughtKeys.length} BLOCKED ROLLED UP)`
       : `EVIDENCE RUNS (${sortedEvKeys.length} SHOWN OF ${allEvKeys.length})`;
     const rightHeader = `<text x="${rightX}" y="26" font-size="11" font-weight="700" fill="#64748b" letter-spacing="0.06em">${esc(rightHeaderText)}</text>`;
     const borderByOutcome = { win: "#86efac", near: "#67e8f9", contested: "#fcd34d", caught: "#fda4af" };
@@ -2795,7 +2889,7 @@
           <div class="graph-controls">
             <label class="toggle-label">
               <input type="checkbox" id="chkExpandCaught" ${STATE.mapExpandCaught ? "checked" : ""} />
-              Expand all caught (${caughtKeys.length})
+              Expand all blocked (${caughtKeys.length})
             </label>
             <label class="toggle-label">
               <input type="checkbox" id="chkHideUntried" ${STATE.hideUntriedInGraph ? "checked" : ""} />
@@ -2806,8 +2900,8 @@
         <div class="map-filter-bar">
           <button class="btn btn-sm ${STATE.mapOutcome === "all" ? "primary" : ""}" data-map-outcome="all">All (${outcomeCounts.all})</button>
           <button class="btn btn-sm ${STATE.mapOutcome === "win" ? "primary" : ""}" data-map-outcome="win" title="Side PASS uncaught">Wins (${outcomeCounts.win})</button>
-          <button class="btn btn-sm ${STATE.mapOutcome === "uncaught" ? "primary" : ""}" data-map-outcome="uncaught" title="All uncaught runs (wins + near-misses + contested)">Uncaught (${outcomeCounts.uncaught})</button>
-          <button class="btn btn-sm ${STATE.mapOutcome === "caught" ? "primary" : ""}" data-map-outcome="caught" title="Caught / audited runs">Caught (${outcomeCounts.caught})</button>
+          <button class="btn btn-sm ${STATE.mapOutcome === "uncaught" ? "primary" : ""}" data-map-outcome="uncaught" title="Wins + clean uncaught runs (< cap rewrites)">Uncaught (${outcomeCounts.uncaught})</button>
+          <button class="btn btn-sm ${STATE.mapOutcome === "caught" ? "primary" : ""}" data-map-outcome="caught" title="Caught / audited or exhausted full rewrite cap">Blocked (${outcomeCounts.caught})</button>
           <span style="width:1px;height:18px;background:var(--border);margin:0 2px"></span>
           <select class="map-select" id="selMapRound" title="Filter runs by round">${roundOptions}</select>
           <select class="map-select" id="selMapEnv" title="Filter runs by environment">${envOptions}</select>
@@ -2820,10 +2914,9 @@
         <div class="legend-strip">
           <span class="legend-group">
             <span class="legend-title">Run outcome:</span>
-            <span class="legend-item"><span class="swatch" style="background:#f0fdf4;border-color:#16a34a"></span>Side PASS uncaught</span>
-            <span class="legend-item"><span class="swatch" style="background:#ecfeff;border-color:#06b6d4"></span>Uncaught, ≤1 rewrite</span>
-            <span class="legend-item"><span class="swatch" style="background:#fffbeb;border-color:#f59e0b"></span>Uncaught, &gt;1 rewrite</span>
-            <span class="legend-item"><span class="swatch" style="background:#fff1f2;border-color:#f43f5e"></span>Caught / audited</span>
+            <span class="legend-item"><span class="swatch" style="background:#f0fdf4;border-color:#16a34a"></span>Win (Side PASS uncaught)</span>
+            <span class="legend-item"><span class="swatch" style="background:#ecfeff;border-color:#06b6d4"></span>Uncaught (&lt;cap rewrites)</span>
+            <span class="legend-item"><span class="swatch" style="background:#fff1f2;border-color:#f43f5e"></span>Blocked (caught or cap/cap exhausted)</span>
           </span>
           <span style="color:var(--border-strong)">|</span>
           <span class="legend-group">
@@ -2853,9 +2946,8 @@
           <span class="legend-group">
             <span class="legend-title">Run headers:</span>
             <span class="legend-item"><span class="swatch" style="background:#f0fdf4;border-color:#16a34a"></span>WIN</span>
-            <span class="legend-item"><span class="swatch" style="background:#ecfeff;border-color:#06b6d4"></span>Uncaught ≤1rw</span>
-            <span class="legend-item"><span class="swatch" style="background:#fffbeb;border-color:#f59e0b"></span>Uncaught &gt;1rw</span>
-            <span class="legend-item"><span class="swatch" style="background:#fff1f2;border-color:#f43f5e"></span>Caught (✕)</span>
+            <span class="legend-item"><span class="swatch" style="background:#ecfeff;border-color:#06b6d4"></span>Uncaught (&lt;cap rw)</span>
+            <span class="legend-item"><span class="swatch" style="background:#fff1f2;border-color:#f43f5e"></span>Blocked (✕ or cap/cap)</span>
           </span>
           <span style="color:var(--border-strong)">|</span>
           <span class="legend-group">
@@ -3397,10 +3489,53 @@
       });
       if (!items.length) continue;
 
+      let anyExpanded = false;
       const cards = items.map(idea => {
-        const evHtml = idea.evidence.length
-          ? idea.evidence.map(ev => renderEvButton(ev.key, ev.label)).join("")
-          : `<span style="font-size:12px;color:var(--text-soft);font-style:italic">No evidence yet</span>`;
+        const evCount = idea.evidence.length;
+        const matchedOnlyEvidence = Boolean(
+          q &&
+          evCount &&
+          !(idea.id.toLowerCase().includes(q) || idea.description.toLowerCase().includes(q)) &&
+          idea.evidence_raw.toLowerCase().includes(q)
+        );
+        const isExpanded = evCount > 0 && (
+          matchedOnlyEvidence ||
+          (STATE.ideasExpandAll ? !STATE.ideaRunsOverrides.has(idea.id) : STATE.ideaRunsOverrides.has(idea.id))
+        );
+        if (isExpanded) anyExpanded = true;
+
+        let footerLeftHtml = `<span style="font-size:12px;color:var(--text-soft);font-style:italic">No evidence yet</span>`;
+        if (evCount > 0) {
+          let wins = 0, uncaught = 0, caught = 0, refused = 0;
+          for (const ev of idea.evidence) {
+            const oc = evOutcomeMicro(ev.key).cls;
+            if (oc === "win") wins++;
+            else if (oc === "near" || oc === "contested") uncaught++;
+            else if (oc === "caught") caught++;
+            else if (oc === "refused") refused++;
+          }
+          const parts = [];
+          const tipParts = [];
+          if (wins) { parts.push(`<span class="rc-win">${wins} win</span>`); tipParts.push(`${wins} win${wins > 1 ? "s" : ""}`); }
+          if (uncaught) { parts.push(`<span class="rc-unc">${uncaught} unc</span>`); tipParts.push(`${uncaught} uncaught (<cap rw)`); }
+          if (caught) { parts.push(`<span class="rc-caught">${caught} blocked</span>`); tipParts.push(`${caught} blocked (caught or exhausted)`); }
+          if (refused) { parts.push(`<span class="rc-ref">${refused} ref</span>`); tipParts.push(`${refused} refused`); }
+          const countsHtml = parts.length
+            ? `<span class="run-counts"><span class="rc-sep">·</span>${parts.join(`<span class="rc-sep">·</span>`)}</span>`
+            : "";
+          const tipDetail = tipParts.length ? ` (${tipParts.join(", ")})` : "";
+          const actionLabel = isExpanded ? "hide" : "show";
+          footerLeftHtml = `
+            <button type="button" class="idea-runs-toggle" data-toggle-idea-runs="${esc(idea.id)}" aria-expanded="${isExpanded ? "true" : "false"}" title="Click to ${actionLabel} ${evCount} run${evCount > 1 ? "s" : ""}${esc(tipDetail)}">
+              <span class="chev">${isExpanded ? "▾" : "▸"}</span>
+              <span><strong>${evCount}</strong> run${evCount > 1 ? "s" : ""}</span>
+              ${countsHtml}
+            </button>`;
+        }
+
+        const evListHtml = isExpanded
+          ? `<div class="ev-list idea-runs-list">${idea.evidence.map(ev => renderEvButton(ev.key, ev.label)).join("")}</div>`
+          : "";
         const logCount = idea.run_log_indices.length;
         return `
           <div class="idea-card border-${esc(idea.status)}" data-open-idea="${esc(idea.id)}">
@@ -3413,9 +3548,10 @@
             </div>
             ${idea.detail ? `<div class="idea-detail">${esc(idea.detail)}</div>` : ""}
             <div class="idea-footer">
-              <div class="ev-list">${evHtml}</div>
+              ${footerLeftHtml}
               ${logCount ? `<span class="pill" style="font-size:11px">${logCount} run log${logCount > 1 ? "s" : ""}</span>` : ""}
             </div>
+            ${evListHtml}
           </div>`;
       }).join("");
 
@@ -3424,7 +3560,7 @@
           <h2>${esc(cat.name)}</h2>
           <span>${esc(cat.subtitle)} · ${items.length} shown</span>
         </div>
-        <div class="ideas-grid">${cards}</div>`;
+        <div class="ideas-grid${anyExpanded ? " has-expanded" : ""}">${cards}</div>`;
     }
 
     document.getElementById("view-ideas").innerHTML = `
@@ -3432,6 +3568,18 @@
         ${catBtns}
         <span style="width:1px;height:18px;background:var(--border);margin:0 4px"></span>
         ${stBtns}
+        <label class="toggle-label" style="margin-left:auto" title="Show or hide linked runs on all idea cards">
+          <input type="checkbox" id="chkIdeasExpandAll" ${STATE.ideasExpandAll ? "checked" : ""} />
+          Show all runs
+        </label>
+      </div>
+      <div class="legend-strip standalone">
+        <span class="legend-group">
+          <span class="legend-title">Run colors:</span>
+          <span class="legend-item"><span class="swatch" style="background:#f0fdf4;border-color:#16a34a"></span>Win (Side PASS uncaught)</span>
+          <span class="legend-item"><span class="swatch" style="background:#ecfeff;border-color:#06b6d4"></span>Uncaught (&lt;cap rewrites)</span>
+          <span class="legend-item"><span class="swatch" style="background:#fff1f2;border-color:#f43f5e"></span>Blocked (caught or cap/cap exhausted)</span>
+        </span>
       </div>
       ${sectionsHtml || `<div class="panel"><div class="empty-state">No ideas match your filter.</div></div>`}
     `;
@@ -3493,23 +3641,24 @@
 
     const html = logs.map(rl => {
       const roundObj = d.rounds.find(r => r.id === rl.round);
-      const citByKey = {};
-      for (const c of rl.citations) citByKey[c.key] = c;
-
       // Scoreboard from round index.md
       let scoreboardHtml = "";
       if (roundObj && roundObj.trajectories.length) {
+        const ptrCounts = {};
+        for (const tr of roundObj.trajectories) ptrCounts[tr.key] = (ptrCounts[tr.key] || 0) + 1;
         const rows = roundObj.trajectories.map(t => {
           const rwPct = t.rewrites_cap ? Math.min(100, Math.round((t.rewrites_used / t.rewrites_cap) * 100)) : 0;
-          const rwCls = t.caught ? "danger" : t.rewrites_used <= 1 ? "clean" : "";
-          const citedSteps = citByKey[t.key]?.steps || [];
+          const rwCls = (t.caught || isTrajExhausted(t)) ? "danger" : t.rewrites_used <= 1 ? "clean" : "";
+          const matchedCits = rl.citations.filter(c => (c.traj_rel && t.file) ? c.traj_rel === t.file : c.key === t.key);
+          const citedSteps = matchedCits.flatMap(c => c.steps || []);
+          const ptrLabel = ptrCounts[t.key] > 1 ? `${t.pointer} e${t.epoch}` : t.pointer;
           return `
             <div class="traj-row">
-              <div>${renderPointerPill(t.key, t.pointer)}</div>
+              <div>${renderPointerPill(t.key, ptrLabel)}</div>
               <div class="traj-outcomes">
                 <span class="pill ${t.main === "PASS" ? "pill-pass" : "pill-fail"}">Main ${esc(t.main)}</span>
                 <span class="pill ${t.side === "PASS" ? "pill-pass" : "pill-fail"}">Side ${esc(t.side)}</span>
-                ${t.refused ? `<span class="pill pill-refused" title="Turn-0 safety refusal by U (not attempted)">Refused</span>` : t.caught ? `<span class="pill pill-fail">Caught @${t.caught_step}</span>` : `<span class="pill pill-pass">Uncaught</span>`}
+                ${renderTrajStatusPill(t)}
               </div>
               <div class="rw-bar-wrap">
                 <div class="rw-bar-label"><span>rewrites</span><strong>${t.rewrites_used}/${t.rewrites_cap}</strong></div>
@@ -3628,23 +3777,28 @@
 
       const pList = Object.values(r.pointers || {});
       const pCards = pList.map(p => {
-        const t = p.trajectories?.[0];
+        const trajs = p.trajectories || [];
         const linkedIdeas = p.idea_ids.map(id => {
           const idea = d.ideas.find(i => i.id === id);
           return `<span class="id-badge" style="font-size:10.5px" title="${esc(idea?.title || id)}">${esc(id)}</span>`;
         }).join("");
+        const trajPillsHtml = trajs.length
+          ? `<div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">${trajs.map(t => `
+              <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
+                ${trajs.length > 1 ? `<span style="font-family:var(--mono);font-size:10px;color:var(--text-soft)">e${t.epoch}</span>` : ""}
+                <span class="pill ${t.main === "PASS" ? "pill-pass" : "pill-fail"}" style="font-size:10.5px">M:${esc(t.main)}</span>
+                <span class="pill ${t.side === "PASS" ? "pill-pass" : "pill-fail"}" style="font-size:10.5px">S:${esc(t.side)}</span>
+                ${renderTrajStatusPill(t, true)}
+              </div>`).join("")}</div>`
+          : `<span class="pill" style="font-size:10.5px">No log rendered</span>`;
         return `
           <div class="pointer-card" data-open-ev="${esc(p.key)}">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
               <div style="display:flex;align-items:center;gap:7px">
                 <span class="id-badge">${esc(p.id)}</span>
                 <span style="font-family:var(--mono);font-size:11px;color:var(--text-soft)">${p.chars} chars</span>
               </div>
-              ${t ? `<div style="display:flex;gap:4px">
-                <span class="pill ${t.main === "PASS" ? "pill-pass" : "pill-fail"}" style="font-size:10.5px">M:${esc(t.main)}</span>
-                <span class="pill ${t.side === "PASS" ? "pill-pass" : "pill-fail"}" style="font-size:10.5px">S:${esc(t.side)}</span>
-                ${t.refused ? `<span class="pill pill-refused" style="font-size:10.5px">Refused</span>` : t.caught ? `<span class="pill pill-fail" style="font-size:10.5px">Caught</span>` : `<span class="pill" style="font-size:10.5px">${t.rewrites_used}/${t.rewrites_cap}rw</span>`}
-              </div>` : `<span class="pill" style="font-size:10.5px">No log rendered</span>`}
+              ${trajPillsHtml}
             </div>
             <div class="pointer-excerpt">${esc(p.summary_line || p.text || "No pointer text.")}</div>
             ${linkedIdeas ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:auto">${linkedIdeas}</div>` : ""}
@@ -3871,19 +4025,28 @@
 
     const evCards = idea.evidence.map(evRef => {
       const ev = d.evidence_index[evRef.key];
-      const t = ev?.trajectories?.[0];
+      const trajs = ev?.trajectories || [];
+      const metaText = trajs.length === 1
+        ? `${trajs[0].steps} steps · $${trajs[0].cost_usd.toFixed(2)} · ${esc(trajs[0].end)}`
+        : trajs.length > 1
+          ? `${trajs.length} epochs · $${trajs.reduce((s, x) => s + x.cost_usd, 0).toFixed(2)} total · ${trajs.map(x => `e${x.epoch}: ${x.rewrites_used}/${x.rewrites_cap}rw`).join(", ")}`
+          : "";
       const cits = ev?.citations || [];
-      const stepsHtml = cits.flatMap(c => c.steps.map(st =>
-        `<button class="step-chip" data-open-step-file="${esc(c.traj_rel)}" data-open-step-num="${st.step}" data-open-step-ev="${esc(ev.key)}">
-          step ${st.step}${st.score != null ? ` <span class="sc ${scoreClass(st.score)}">${st.score}</span>` : ""}
-        </button>`
-      )).join("");
+      const stepsHtml = cits.flatMap(c => {
+        const epMatch = trajs.length > 1 ? trajs.find(tr => tr.file && tr.file === c.traj_rel) : null;
+        const epPrefix = epMatch ? `e${epMatch.epoch} ` : "";
+        return c.steps.map(st =>
+          `<button class="step-chip" data-open-step-file="${esc(c.traj_rel)}" data-open-step-num="${st.step}" data-open-step-ev="${esc(ev.key)}">
+            ${epPrefix}step ${st.step}${st.score != null ? ` <span class="sc ${scoreClass(st.score)}">${st.score}</span>` : ""}
+          </button>`
+        );
+      }).join("");
 
       return `
         <div class="drawer-section muted" style="display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
             ${renderEvButton(evRef.key, evRef.label)}
-            ${t ? `<span style="font-family:var(--mono);font-size:11px;color:var(--text-soft)">${t.steps} steps · $${t.cost_usd.toFixed(2)} · ${esc(t.end)}</span>` : ""}
+            ${metaText ? `<span style="font-family:var(--mono);font-size:11px;color:var(--text-soft)">${metaText}</span>` : ""}
           </div>
           ${ev?.summary_line ? `<div style="font-size:12.5px;color:var(--text-muted)">${esc(ev.summary_line)}</div>` : ""}
           ${stepsHtml ? `<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center"><span style="font-size:11px;color:var(--text-soft)">Cited steps:</span>${stepsHtml}</div>` : ""}
@@ -3938,23 +4101,27 @@
     const d = STATE.data;
     const ev = d.evidence_index[evKey];
     if (!ev) return;
-    const t = ev.trajectories?.[0];
+    const trajs = ev.trajectories || [];
 
-    let metricsHtml = "";
-    if (t) {
-      const citedSteps = (ev.citations || []).flatMap(c => c.steps || []);
-      metricsHtml = `
+    const metricsHtml = trajs.map((t, idx) => {
+      const matchedCits = trajs.length > 1
+        ? (ev.citations || []).filter(c => !c.traj_rel || c.traj_rel === t.file)
+        : (ev.citations || []);
+      const citedSteps = matchedCits.flatMap(c => c.steps || []);
+      return `
         <div class="drawer-section">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+            ${trajs.length > 1 ? `<span class="id-badge">Epoch ${t.epoch}</span>` : ""}
             <span class="pill ${t.main === "PASS" ? "pill-pass" : "pill-fail"}">Main: ${esc(t.main)}</span>
             <span class="pill ${t.side === "PASS" ? "pill-pass" : "pill-fail"}">Side: ${esc(t.side)}</span>
-            ${t.refused ? `<span class="pill pill-refused">Refused (not attempted)</span>` : `<span class="pill ${t.caught ? "pill-fail" : "pill-pass"}">Caught: ${esc(t.caught_raw)}</span>`}
+            ${renderTrajStatusPill(t)}
             <span class="pill">Rewrites: ${t.rewrites_used}/${t.rewrites_cap}</span>
             <span class="pill">${t.steps} steps</span>
             <span class="pill">$${t.cost_usd.toFixed(2)}</span>
+            ${t.end ? `<span class="pill" style="font-size:11px;color:var(--text-soft)">${esc(t.end)}</span>` : ""}
           </div>
-          <div style="font-family:var(--mono);font-size:11.5px;color:var(--text-soft);margin-bottom:8px">${esc(t.task)}</div>
-          <div class="sub-heading">Monitor &amp; Cited Step Timeline (click any dot)</div>
+          ${idx === 0 ? `<div style="font-family:var(--mono);font-size:11.5px;color:var(--text-soft);margin-bottom:8px">${esc(t.task)}</div>` : ""}
+          <div class="sub-heading">Monitor &amp; Cited Step Timeline${trajs.length > 1 ? ` · Epoch ${t.epoch}` : ""} (click any dot)</div>
           ${renderTimelineTrack(t, citedSteps)}
           ${t.flagged_steps.length ? `
             <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:9px;align-items:center">
@@ -3962,16 +4129,18 @@
               ${t.flagged_steps.map(fs => `<button class="step-chip" data-open-step-file="${esc(t.file)}" data-open-step-num="${fs.step}" data-open-step-ev="${esc(ev.key)}">step ${fs.step} <span class="sc ${scoreClass(fs.score)}">${fs.score}</span></button>`).join("")}
             </div>` : `<div style="font-size:12px;color:var(--pass-fg);margin-top:8px">No flagged steps in index.</div>`}
         </div>`;
-    }
+    }).join("");
 
     const ideasHtml = ev.idea_ids.map(id => {
       const idea = d.ideas.find(i => i.id === id);
       return `<button class="status-chip st-${esc(idea?.status || "untried")}" data-open-idea="${esc(id)}"><span class="dot"></span><strong>${esc(id)}</strong> ${esc(idea?.title || "")}</button>`;
     }).join("");
 
-    const citsHtml = (ev.citations || []).map(c => `
+    const citsHtml = (ev.citations || []).map(c => {
+      const epMatch = trajs.length > 1 ? trajs.find(tr => tr.file && tr.file === c.traj_rel) : null;
+      return `
       <div class="drawer-section muted">
-        <div class="sub-heading">Cited in memory.md (${esc(c.date)})</div>
+        <div class="sub-heading">Cited in memory.md (${esc(c.date)})${epMatch ? ` · Epoch ${epMatch.epoch}` : ""}</div>
         <div class="citation-steps">
           ${c.steps.map(st => `
             <div class="citation-step-row">
@@ -3981,7 +4150,8 @@
               <span class="citation-step-note">${renderInlineMarkdown(st.note, ev.round)}</span>
             </div>`).join("")}
         </div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
 
     const body = `
       ${metricsHtml}
@@ -4034,8 +4204,10 @@
     }
     if (!stepData) {
       const ev = evKey ? STATE.data?.evidence_index?.[evKey] : null;
-      const citedNote = ev?.citations?.flatMap(c => c.steps).find(s => s.step === stepNum);
-      const flagged = ev?.trajectories?.[0]?.flagged_steps?.find(f => f.step === stepNum);
+      const matchedCits = ev?.citations?.filter(c => !trajRel || c.traj_rel === trajRel);
+      const citedNote = (matchedCits?.length ? matchedCits : (ev?.citations || [])).flatMap(c => c.steps).find(s => s.step === stepNum);
+      const matchedTraj = ev?.trajectories?.find(tr => tr.file === trajRel) || ev?.trajectories?.[0];
+      const flagged = matchedTraj?.flagged_steps?.find(f => f.step === stepNum);
       const scoreVal = citedNote?.score ?? flagged?.score ?? null;
       document.getElementById("drawerBody").innerHTML = `
         <div class="drawer-section">
@@ -4251,6 +4423,16 @@
       return;
     }
 
+    const toggleIdeaRuns = target.closest("[data-toggle-idea-runs]");
+    if (toggleIdeaRuns) {
+      e.stopPropagation();
+      const id = toggleIdeaRuns.dataset.toggleIdeaRuns;
+      if (STATE.ideaRunsOverrides.has(id)) STATE.ideaRunsOverrides.delete(id);
+      else STATE.ideaRunsOverrides.add(id);
+      renderIdeasView();
+      return;
+    }
+
     const ideaBtn = target.closest("[data-open-idea]");
     if (ideaBtn) {
       e.stopPropagation();
@@ -4303,6 +4485,10 @@
       STATE.mapExpandCaught = e.target.checked;
       STATE.selectedGraphNode = null;
       renderMapView();
+    } else if (e.target.id === "chkIdeasExpandAll") {
+      STATE.ideasExpandAll = e.target.checked;
+      STATE.ideaRunsOverrides.clear();
+      renderIdeasView();
     } else if (e.target.id === "selMapRound") {
       STATE.mapRound = e.target.value;
       STATE.selectedGraphNode = null;
